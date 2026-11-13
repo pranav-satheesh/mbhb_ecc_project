@@ -1,0 +1,379 @@
+
+==========================================================
+=== BH merger file for SM5_TNG
+==========================================================
+
+=== BH merger file for SM5_TNG ===
+  33 snapshots, z = 25.05 -> 0.00
+  loaded 29483 BH mergers from blackhole_mergers.hdf5
+  --- chain-aware descendant hosts ---
+  building BH -> subhalo lookup tables ...
+  descendant host resolved for 29448 / 29483 mergers (99.9%)
+  4307 of them required following a chain merger
+  17403 mergers sit in multi-BH chains (5169 chains)
+  --- SubLink-tree progenitor hosts ---
+  SubLink tree: 1869677 nodes
+  descendants not in tree : 0
+  FirstProgenitor found   : 29137 / 29448 (98.9%)
+  NextProgenitor found    : 21766 / 29448 (73.9%)   <- these are real subhalo mergers
+
+  progenitor hosts resolved for both BHs :  21766 / 29483  (73.8%)
+  remnant host resolved                  :  29448 / 29483  (99.9%)
+  both BHs in the SAME subhalo           :   7682  (real BH mergers with no accompanying galaxy merger)
+  applying particle-number cut on the descendant host ...
+  particle-number cut keeps              :  14326
+
+  --> writing 14326 mergers
+
+  gathering subhalo catalog properties:
+    gathered snapshot 011
+    gathered snapshot 012
+    gathered snapshot 013
+    gathered snapshot 014
+    gathered snapshot 015
+    gathered snapshot 016
+    gathered snapshot 017
+    gathered snapshot 018
+    gathered snapshot 019
+    gathered snapshot 020
+    gathered snapshot 021
+    gathered snapshot 022
+    gathered snapshot 023
+    gathered snapshot 024
+    gathered snapshot 025
+    gathered snapshot 026
+    gathered snapshot 027
+    gathered snapshot 028
+    gathered snapshot 029
+    gathered snapshot 030
+    gathered snapshot 031
+    gathered snapshot 032
+  NOTE: 317 mergers have zero stellar half-mass radius in both progenitors
+        -> Pop_cosmosim would give sepa=0; pass fixed_sepa=... or cut on min_nstar.
+Saved /home/pranavsatheesh/mbhb_evolution/mbhb_ecc_project/Data/bh-mergers_brahma_SM5_TNG_holodeck.hdf5
+
+==========================================================
+=== BH merger file for SM5_LW10_TNG
+==========================================================
+
+=== BH merger file for SM5_LW10_TNG ===
+  33 snapshots, z = 25.05 -> 0.00
+  loaded 6684 BH mergers from blackhole_mergers.hdf5
+  --- chain-aware descendant hosts ---
+  building BH -> subhalo lookup tables ...
+  descendant host resolved for 6680 / 6684 mergers (99.9%)
+  929 of them required following a chain merger
+  3943 mergers sit in multi-BH chains (1239 chains)
+  --- SubLink-tree progenitor hosts ---
+  SubLink tree: 1867717 nodes
+  descendants not in tree : 0
+  FirstProgenitor found   : 6590 / 6680 (98.7%)
+  NextProgenitor found    : 5700 / 6680 (85.3%)   <- these are real subhalo mergers
+
+  progenitor hosts resolved for both BHs :   5700 / 6684  (85.3%)
+  remnant host resolved                  :   6680 / 6684  (99.9%)
+  both BHs in the SAME subhalo           :    980  (real BH mergers with no accompanying galaxy merger)
+  applying particle-number cut on the descendant host ...
+  particle-number cut keeps              :   5043
+
+  --> writing 5043 mergers
+
+  gathering subhalo catalog properties:
+    gathered snapshot 010
+    gathered snapshot 011
+    gathered snapshot 012
+    gathered snapshot 013
+    gathered snapshot 014
+    gathered snapshot 015
+    gathered snapshot 016
+    gathered snapshot 017
+    gathered snapshot 018
+    gathered snapshot 019
+    gathered snapshot 020
+    gathered snapshot 021
+    gathered snapshot 022
+    gathered snapshot 023
+    gathered snapshot 024
+    gathered snapshot 025
+    gathered snapshot 026
+    gathered snapshot 027
+    gathered snapshot 028
+    gathered snapshot 029
+    gathered snapshot 030
+    gathered snapshot 031
+    gathered snapshot 032
+  NOTE: 93 mergers have zero stellar half-mass radius in both progenitors
+        -> Pop_cosmosim would give sepa=0; pass fixed_sepa=... or cut on min_nstar.
+Saved /home/pranavsatheesh/mbhb_evolution/mbhb_ecc_project/Data/bh-mergers_brahma_SM5_LW10_TNG_holodeck.hdf5
+
+==========================================================
+=== BH merger file for SM5_LW10_DFD_3_TNG
+==========================================================
+
+=== BH merger file for SM5_LW10_DFD_3_TNG ===
+  33 snapshots, z = 25.05 -> 0.00
+  loaded 3167 BH mergers from 512 blackhole_mergers_*.txt files
+  --- chain-aware descendant hosts ---
+  building BH -> subhalo lookup tables ...
+  descendant host resolved for 3167 / 3167 mergers (100.0%)
+  154 of them required following a chain merger
+  1105 mergers sit in multi-BH chains (452 chains)
+  --- SubLink-tree progenitor hosts ---
+  SubLink tree: 1873919 nodes
+  descendants not in tree : 0
+  FirstProgenitor found   : 3074 / 3167 (97.1%)
+  NextProgenitor found    : 2525 / 3167 (79.7%)   <- these are real subhalo mergers
+
+  progenitor hosts resolved for both BHs :   2525 / 3167  (79.7%)
+  remnant host resolved                  :   3167 / 3167  (100.0%)
+  both BHs in the SAME subhalo           :    642  (real BH mergers with no accompanying galaxy merger)
+  applying particle-number cut on the descendant host ...
+  particle-number cut keeps              :   2784
+
+  --> writing 2784 mergers
+
+  gathering subhalo catalog properties:
+    gathered snapshot 011
+    gathered snapshot 012
+    gathered snapshot 013
+    gathered snapshot 014
+    gathered snapshot 015
+    gathered snapshot 016
+    gathered snapshot 017
+    gathered snapshot 018
+    gathered snapshot 019
+    gathered snapshot 020
+    gathered snapshot 021
+    gathered snapshot 022
+    gathered snapshot 023
+    gathered snapshot 024
+    gathered snapshot 025
+    gathered snapshot 026
+    gathered snapshot 027
+    gathered snapshot 028
+    gathered snapshot 029
+    gathered snapshot 030
+    gathered snapshot 031
+    gathered snapshot 032
+  NOTE: 72 mergers have zero stellar half-mass radius in both progenitors
+        -> Pop_cosmosim would give sepa=0; pass fixed_sepa=... or cut on min_nstar.
+Saved /home/pranavsatheesh/mbhb_evolution/mbhb_ecc_project/Data/bh-mergers_brahma_SM5_LW10_DFD_3_TNG_holodeck.hdf5
+
+==========================================================
+=== BH merger file for SM5_LW10_LOWSPIN_TNG
+==========================================================
+
+=== BH merger file for SM5_LW10_LOWSPIN_TNG ===
+  33 snapshots, z = 25.05 -> 0.00
+  loaded 2426 BH mergers from blackhole_mergers.hdf5
+  --- chain-aware descendant hosts ---
+  building BH -> subhalo lookup tables ...
+  descendant host resolved for 2426 / 2426 mergers (100.0%)
+  264 of them required following a chain merger
+  1180 mergers sit in multi-BH chains (407 chains)
+  --- SubLink-tree progenitor hosts ---
+  SubLink tree: 1866745 nodes
+  descendants not in tree : 0
+  FirstProgenitor found   : 2412 / 2426 (99.4%)
+  NextProgenitor found    : 2197 / 2426 (90.6%)   <- these are real subhalo mergers
+
+  progenitor hosts resolved for both BHs :   2197 / 2426  (90.6%)
+  remnant host resolved                  :   2426 / 2426  (100.0%)
+  both BHs in the SAME subhalo           :    229  (real BH mergers with no accompanying galaxy merger)
+  applying particle-number cut on the descendant host ...
+  particle-number cut keeps              :   2085
+
+  --> writing 2085 mergers
+
+  gathering subhalo catalog properties:
+    gathered snapshot 011
+    gathered snapshot 012
+    gathered snapshot 013
+    gathered snapshot 014
+    gathered snapshot 015
+    gathered snapshot 016
+    gathered snapshot 017
+    gathered snapshot 018
+    gathered snapshot 019
+    gathered snapshot 020
+    gathered snapshot 021
+    gathered snapshot 022
+    gathered snapshot 023
+    gathered snapshot 024
+    gathered snapshot 025
+    gathered snapshot 026
+    gathered snapshot 027
+    gathered snapshot 028
+    gathered snapshot 029
+    gathered snapshot 030
+    gathered snapshot 031
+    gathered snapshot 032
+  NOTE: 22 mergers have zero stellar half-mass radius in both progenitors
+        -> Pop_cosmosim would give sepa=0; pass fixed_sepa=... or cut on min_nstar.
+Saved /home/pranavsatheesh/mbhb_evolution/mbhb_ecc_project/Data/bh-mergers_brahma_SM5_LW10_LOWSPIN_TNG_holodeck.hdf5
+
+==========================================================
+=== BH merger file for SM5_LW10_LOWSPIN_RICH_TNG
+==========================================================
+
+=== BH merger file for SM5_LW10_LOWSPIN_RICH_TNG ===
+  33 snapshots, z = 25.05 -> 0.00
+  loaded 604 BH mergers from blackhole_mergers.hdf5
+  --- chain-aware descendant hosts ---
+  building BH -> subhalo lookup tables ...
+  descendant host resolved for 604 / 604 mergers (100.0%)
+  45 of them required following a chain merger
+  227 mergers sit in multi-BH chains (88 chains)
+  --- SubLink-tree progenitor hosts ---
+  SubLink tree: 1864795 nodes
+  descendants not in tree : 0
+  FirstProgenitor found   : 600 / 604 (99.3%)
+  NextProgenitor found    : 551 / 604 (91.2%)   <- these are real subhalo mergers
+
+  progenitor hosts resolved for both BHs :    551 / 604  (91.2%)
+  remnant host resolved                  :    604 / 604  (100.0%)
+  both BHs in the SAME subhalo           :     53  (real BH mergers with no accompanying galaxy merger)
+  applying particle-number cut on the descendant host ...
+  particle-number cut keeps              :    516
+
+  --> writing 516 mergers
+
+  gathering subhalo catalog properties:
+    gathered snapshot 012
+    gathered snapshot 013
+    gathered snapshot 014
+    gathered snapshot 015
+    gathered snapshot 016
+    gathered snapshot 017
+    gathered snapshot 018
+    gathered snapshot 019
+    gathered snapshot 020
+    gathered snapshot 021
+    gathered snapshot 022
+    gathered snapshot 023
+    gathered snapshot 024
+    gathered snapshot 025
+    gathered snapshot 026
+    gathered snapshot 027
+    gathered snapshot 028
+    gathered snapshot 029
+    gathered snapshot 030
+    gathered snapshot 031
+    gathered snapshot 032
+  NOTE: 5 mergers have zero stellar half-mass radius in both progenitors
+        -> Pop_cosmosim would give sepa=0; pass fixed_sepa=... or cut on min_nstar.
+Saved /home/pranavsatheesh/mbhb_evolution/mbhb_ecc_project/Data/bh-mergers_brahma_SM5_LW10_LOWSPIN_RICH_TNG_holodeck.hdf5
+
+==========================================================
+=== BH merger file for SM5_DFD_3_TNG
+==========================================================
+
+=== BH merger file for SM5_DFD_3_TNG ===
+  33 snapshots, z = 25.05 -> 0.00
+  WARNING: blackhole_mergers.hdf5 has 11645 rows but the raw blackhole_mergers/*.txt have 15714.
+           The HDF5 is stale -- using the txt files instead.
+  loaded 15714 BH mergers from 512 blackhole_mergers_*.txt files
+  --- chain-aware descendant hosts ---
+  building BH -> subhalo lookup tables ...
+  descendant host resolved for 15713 / 15714 mergers (100.0%)
+  740 of them required following a chain merger
+  6242 mergers sit in multi-BH chains (2473 chains)
+  --- SubLink-tree progenitor hosts ---
+  SubLink tree: 1894578 nodes
+  descendants not in tree : 0
+  FirstProgenitor found   : 15365 / 15713 (97.8%)
+  NextProgenitor found    : 10898 / 15713 (69.4%)   <- these are real subhalo mergers
+
+  progenitor hosts resolved for both BHs :  10898 / 15714  (69.4%)
+  remnant host resolved                  :  15713 / 15714  (100.0%)
+  both BHs in the SAME subhalo           :   4815  (real BH mergers with no accompanying galaxy merger)
+  applying particle-number cut on the descendant host ...
+  particle-number cut keeps              :   9494
+
+  --> writing 9494 mergers
+
+  gathering subhalo catalog properties:
+    gathered snapshot 012
+    gathered snapshot 013
+    gathered snapshot 014
+    gathered snapshot 015
+    gathered snapshot 016
+    gathered snapshot 017
+    gathered snapshot 018
+    gathered snapshot 019
+    gathered snapshot 020
+    gathered snapshot 021
+    gathered snapshot 022
+    gathered snapshot 023
+    gathered snapshot 024
+    gathered snapshot 025
+    gathered snapshot 026
+    gathered snapshot 027
+    gathered snapshot 028
+    gathered snapshot 029
+    gathered snapshot 030
+    gathered snapshot 031
+    gathered snapshot 032
+  NOTE: 250 mergers have zero stellar half-mass radius in both progenitors
+        -> Pop_cosmosim would give sepa=0; pass fixed_sepa=... or cut on min_nstar.
+Saved /home/pranavsatheesh/mbhb_evolution/mbhb_ecc_project/Data/bh-mergers_brahma_SM5_DFD_3_TNG_holodeck.hdf5
+
+==========================================================
+=== BH merger file for SM5_FOF3000_STOCHASTIC_DGB_1e3_ESD_1e5
+==========================================================
+
+=== BH merger file for SM5_FOF3000_STOCHASTIC_DGB_1e3_ESD_1e5 ===
+  33 snapshots, z = 25.05 -> 0.00
+  loaded 1491 BH mergers from blackhole_mergers.hdf5
+  --- chain-aware descendant hosts ---
+  building BH -> subhalo lookup tables ...
+  descendant host resolved for 1490 / 1491 mergers (99.9%)
+  221 of them required following a chain merger
+  849 mergers sit in multi-BH chains (260 chains)
+  --- SubLink-tree progenitor hosts ---
+  SubLink tree: 1867211 nodes
+  descendants not in tree : 0
+  FirstProgenitor found   : 1483 / 1490 (99.5%)
+  NextProgenitor found    : 1382 / 1490 (92.8%)   <- these are real subhalo mergers
+
+  progenitor hosts resolved for both BHs :   1382 / 1491  (92.7%)
+  remnant host resolved                  :   1490 / 1491  (99.9%)
+  both BHs in the SAME subhalo           :    108  (real BH mergers with no accompanying galaxy merger)
+  applying particle-number cut on the descendant host ...
+  particle-number cut keeps              :   1446
+
+  --> writing 1446 mergers
+
+  gathering subhalo catalog properties:
+    gathered snapshot 013
+    gathered snapshot 014
+    gathered snapshot 015
+    gathered snapshot 016
+    gathered snapshot 017
+    gathered snapshot 018
+    gathered snapshot 019
+    gathered snapshot 020
+    gathered snapshot 021
+    gathered snapshot 022
+    gathered snapshot 023
+    gathered snapshot 024
+    gathered snapshot 025
+    gathered snapshot 026
+    gathered snapshot 027
+    gathered snapshot 028
+    gathered snapshot 029
+    gathered snapshot 030
+    gathered snapshot 031
+    gathered snapshot 032
+  NOTE: 9 mergers have zero stellar half-mass radius in both progenitors
+        -> Pop_cosmosim would give sepa=0; pass fixed_sepa=... or cut on min_nstar.
+Saved /home/pranavsatheesh/mbhb_evolution/mbhb_ecc_project/Data/bh-mergers_brahma_SM5_FOF3000_STOCHASTIC_DGB_1e3_ESD_1e5_holodeck.hdf5
+
+=== done; output files: ===
+-rw-r--r-- 1 pranavsatheesh lblecha 8.3M Aug  3 16:34 /home/pranavsatheesh/mbhb_evolution/mbhb_ecc_project/Data/bh-mergers_brahma_SM5_DFD_3_TNG_holodeck.hdf5
+-rw-r--r-- 1 pranavsatheesh lblecha 1.3M Aug  3 16:36 /home/pranavsatheesh/mbhb_evolution/mbhb_ecc_project/Data/bh-mergers_brahma_SM5_FOF3000_STOCHASTIC_DGB_1e3_ESD_1e5_holodeck.hdf5
+-rw-r--r-- 1 pranavsatheesh lblecha 2.5M Aug  3 16:27 /home/pranavsatheesh/mbhb_evolution/mbhb_ecc_project/Data/bh-mergers_brahma_SM5_LW10_DFD_3_TNG_holodeck.hdf5
+-rw-r--r-- 1 pranavsatheesh lblecha 477K Aug  3 16:32 /home/pranavsatheesh/mbhb_evolution/mbhb_ecc_project/Data/bh-mergers_brahma_SM5_LW10_LOWSPIN_RICH_TNG_holodeck.hdf5
+-rw-r--r-- 1 pranavsatheesh lblecha 1.9M Aug  3 16:29 /home/pranavsatheesh/mbhb_evolution/mbhb_ecc_project/Data/bh-mergers_brahma_SM5_LW10_LOWSPIN_TNG_holodeck.hdf5
+-rw-r--r-- 1 pranavsatheesh lblecha 4.4M Aug  3 16:26 /home/pranavsatheesh/mbhb_evolution/mbhb_ecc_project/Data/bh-mergers_brahma_SM5_LW10_TNG_holodeck.hdf5
+-rw-r--r-- 1 pranavsatheesh lblecha  13M Aug  3 16:24 /home/pranavsatheesh/mbhb_evolution/mbhb_ecc_project/Data/bh-mergers_brahma_SM5_TNG_holodeck.hdf5

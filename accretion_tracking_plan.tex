@@ -1,0 +1,772 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{enumitem}
+\usepackage{tikz}
+
+\newlist{todolist}{itemize}{2}
+\setlist[todolist]{label=$\square$}
+
+\title{Simulation-Informed Accretion and Circumbinary-Disk Evolution}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+\sloppy
+
+\section{Overview}
+
+At a numerical merger, the simulation replaces two black holes with a
+remnant particle. In post-processing, they remain a binary with initial
+masses $M_{10}\geq M_{20}$ and mass ratio $q_0=M_{20}/M_{10}$ at cosmic
+time $t_0$. The simulation supplies the environmental history $K(t)$
+of the remnant after $t_0$; the post-processing model turns it into
+mass growth of the binary.
+
+The binary is evolved in steps of length $\Delta t_{\mathrm{evol}}$.
+Over each step the accreted mass is computed from the integral of
+$K(t)$ across the step, and the updated masses $(M_1,M_2)$ are used for
+$da/dt$ and $de/dt$ on the next step. Accretion therefore acts on the
+orbit from $t_0$ onward, not only after the binary reaches
+$1\,\mathrm{pc}$. The distinction between the two phases is how the
+accreted mass is divided:
+\begin{itemize}
+    \item $a>1\,\mathrm{pc}$: proportional growth, which keeps
+          $q=q_0$;
+    \item $a\leq1\,\mathrm{pc}$: the CBD is switched on, and the split
+          follows the Siwek+22 preferential-accretion ratio
+          $\lambda(q,e)$, re-evaluated every step.
+\end{itemize}
+In both phases, the growth is Eddington limited at every step. At the
+start of each step, each component's ceiling is recomputed from its
+current mass. Within the step, the cap is applied to each $K(t)$ sample
+rather than to the step's total (Section~3.2).
+
+\section{Simulation Inputs and Checks}
+
+For each numerical merger, extract $t_0$, $M_{10}$, $M_{20}$, the initial
+orbital state, and the environmental history
+\begin{equation}
+    K(t)\equiv\frac{\rho(t)}{c_s(t)^3},
+    \qquad
+    B(t)\equiv4\pi G^2K(t).
+\end{equation}
+Use consistent physical units. The track files already give
+$B(t)=\dot M_{\mathrm{Bondi,sim}}/M_{\mathrm{remnant,sim}}^2$ in cgs,
+verified against $4\pi G^2K$ to float32 precision, with the constant
+$B/K$ stored as an attribute. The recorded $\dot M_{\mathrm{Bondi,sim}}$
+is the uncapped Bondi estimate, not the rate BRAHMA applied, so this
+inversion is valid.
+
+Time is aligned by the elapsed time since the numerical merger,
+$\tau=t-t_0$, not by absolute cosmic time. The samples carry
+$\tau_k=t_k-t_0$ from the simulation's own cosmology, and the orbital
+integrator supplies $\tau$ from its own lookback times. This keeps the
+first sample at the right offset from the binary's start even though
+the two codes' cosmologies differ slightly.
+
+\subsection{Removing direct mass contributions from later numerical mergers}
+
+The growth is computed from $K(t)$ and the post-processed binary mass,
+never from the remnant's recorded mass or its Bondi rate. The recorded
+rate scales as $M_{\mathrm{remnant,sim}}^2$, so it jumps whenever a
+later numerical merger adds mass to the remnant. The post-processed
+mass $M_{\mathrm{tot}}(t)$ starts at $M_{10}+M_{20}$ and changes only
+through the accretion prescription below; later merger partners are
+never added to it.
+
+This removes the direct mass additions and their $M^2$ enhancement of
+the rate. It does not remove merger-driven changes in $\rho$ or $c_s$,
+or the effects of the remnant's feedback, which remain in $K(t)$.
+
+\subsection{Length of the usable history}
+
+The history must stop somewhere. Two windows are available:
+\emph{strict} (stop at the next merger involving the remnant) and
+\emph{swallow} (stop only when the remnant is itself swallowed). They
+differ by a factor of 4--14 in median length, so state which window a
+result uses. Under swallow, record the later merger times alongside
+$K(t)$; never silently stitch across a change of identity.
+
+\section{Mass Growth Over One Evolution Step}
+
+Let a step run from $t_n$ to $t_{n+1}=t_n+\Delta t_{\mathrm{evol}}$.
+Throughout the step, the masses are held at their start-of-step values
+$M_{1,n}$, $M_{2,n}$ and $M_{\mathrm{tot},n}=M_{1,n}+M_{2,n}$.
+
+\subsection{Uncapped growth}
+
+Without a cap, the gas supply over the step is
+\begin{equation}
+    \Delta M_{\mathrm{tot}}
+      =4\pi G^2M_{\mathrm{tot},n}^2\int_{t_n}^{t_{n+1}}K(t')\,dt'
+      =M_{\mathrm{tot},n}^2\int_{t_n}^{t_{n+1}}B(t')\,dt',
+    \qquad
+    M_{\mathrm{tot}}(t_{n+1})=M_{\mathrm{tot},n}+\Delta M_{\mathrm{tot}}.
+    \label{eq:uncapped}
+\end{equation}
+
+\subsection{Eddington-capped growth}
+
+For constant radiative efficiency $\epsilon_r$, the Eddington inflow
+rate is linear in mass:
+\begin{equation}
+    \dot M_{\mathrm{Edd}}(M)=\frac{L_{\mathrm{Edd}}(M)}{\epsilon_rc^2}
+      =\frac{M}{t_{\mathrm{S}}},
+    \qquad
+    t_{\mathrm{S}}=\frac{\epsilon_r c\,\sigma_T}{4\pi Gm_p}
+      \simeq45\,\mathrm{Myr}\left(\frac{\epsilon_r}{0.1}\right).
+\end{equation}
+With cap factor $f_{\mathrm{cap}}$ and retained fraction $1-\epsilon_r$,
+the growth of the total over the step is
+\begin{equation}
+    \Delta M_{\mathrm{tot}}
+      =(1-\epsilon_r)\int_{t_n}^{t_{n+1}}
+        \min\!\left[B(t)M_{\mathrm{tot},n}^2,\;
+        f_{\mathrm{cap}}\frac{M_{\mathrm{tot},n}}{t_{\mathrm{S}}}\right]dt
+      =(1-\epsilon_r)M_{\mathrm{tot},n}^2\int_{t_n}^{t_{n+1}}
+        \min\!\left[B(t),\,B_{\mathrm{cap},n}\right]dt,
+\end{equation}
+\begin{equation}
+    B_{\mathrm{cap},n}=\frac{f_{\mathrm{cap}}}{t_{\mathrm{S}}M_{\mathrm{tot},n}}.
+\end{equation}
+Since the mass is frozen over the step, the cap becomes a constant
+ceiling on $B(t)$. Setting $f_{\mathrm{cap}}\to\infty$ and
+$\epsilon_r\to0$ recovers Eq.~\eqref{eq:uncapped}.
+
+\paragraph{The cap is re-evaluated at every step.}
+The ceiling depends on the start-of-step mass, so it is recomputed at
+the beginning of every evolution step, in both phases. Bondi supply
+scales as $M^2$ and the Eddington rate as $M$, so
+$B_{\mathrm{cap}}\propto1/M$ falls as the binary grows. A growing binary
+therefore becomes progressively more Eddington limited, even at
+fixed $K$. The cap is part of every step's update, not a check
+applied afterwards.
+
+\paragraph{Where $\epsilon_r$ enters.}
+The radiative efficiency appears twice. It sets the Eddington rate,
+$\dot M_{\mathrm{Edd}}=L_{\mathrm{Edd}}/(\epsilon_rc^2)$, and it sets the
+retained fraction $1-\epsilon_r$, because $L=\epsilon_r\dot Mc^2$ is
+radiated away. AREPO uses exactly this convention:
+\texttt{BH\_Mass += (1 - BlackHoleRadiativeEfficiency) * accreted\_mass}
+in \texttt{blackhole\_mdot.c}, with \texttt{blackhole\_mdot\_eddington}
+$=L_{\mathrm{Edd}}/(\epsilon_rc^2)$. BRAHMA's
+\texttt{parameters-usedvalues} sets $\epsilon_r=0.2$, which would make
+$t_{\mathrm{S}}=90\,\mathrm{Myr}$. Holodeck's existing
+\texttt{Accretion} class uses $\epsilon_r$ only in the Eddington rate,
+with a default of $0.1$; \texttt{cEvolution} adds the full
+\texttt{mdot * dt} to the masses, with no $1-\epsilon_r$ factor.
+
+The cap must be applied to $B(t)$ sample by sample inside the step, not
+to the step total. Since $\min$ is concave,
+\begin{equation}
+    \int\min[B,B_{\mathrm{cap}}]\,dt\;\leq\;
+    \min\!\left[\int B\,dt,\;B_{\mathrm{cap}}\Delta t\right],
+\end{equation}
+with equality only if $B$ stays on one side of the ceiling for the
+whole step. $K(t)$ swings 2--3 dex on Myr timescales and a typical step
+holds ${\sim}10$ samples. Capping the step total would therefore let
+short super-Eddington bursts through.
+
+\paragraph{Component caps.}
+Write the split of the supply as weights $w_1+w_2=1$: proportional
+before the CBD, $w_i=M_{i,n}/M_{\mathrm{tot},n}$, and preferential inside
+it, $w_1=1/(1+\lambda)$ and $w_2=\lambda/(1+\lambda)$ (Section~5). Each
+component is capped at its own Eddington rate:
+\begin{equation}
+    \boxed{
+    \Delta M_i=(1-\epsilon_r)\,w_iM_{\mathrm{tot},n}^2
+      \int_{t_n}^{t_{n+1}}\min\!\left[B(t),\,B_{\mathrm{cap},i}\right]dt,
+    \qquad
+    B_{\mathrm{cap},i}=\frac{f_{\mathrm{cap}}M_{i,n}}
+                            {t_{\mathrm{S}}\,w_iM_{\mathrm{tot},n}^2},
+    }
+    \label{eq:component}
+\end{equation}
+and $\Delta M_{\mathrm{tot}}=\Delta M_1+\Delta M_2$. Under proportional
+weights both ceilings equal $B_{\mathrm{cap},n}$, so component caps and
+the total cap are identical and $q$ is preserved. Under the Siwek+22
+weights, the secondary usually receives more than its mass share and
+saturates first. In the baseline model, supply rejected by a cap is
+neither passed to the other component nor stored in a disk reservoir.
+
+\subsection{Integrating over the $K(t)$ samples: Cases I and II}
+
+The sampling cadence $\Delta T^{\mathrm{acc}}$ of the $K(t)$ record
+and the step length give two regimes.
+
+\paragraph{Case I: $\Delta t_{\mathrm{evol}}\gg\Delta T^{\mathrm{acc}}$.}
+Many samples fall inside the step, and the integral is a sum over the
+sample intervals.
+
+\paragraph{Case II: $\Delta t_{\mathrm{evol}}<\Delta T^{\mathrm{acc}}$.}
+The step falls between two samples. $B(t)$ is linearly interpolated
+between the bracketing samples, and the integral is taken over the
+interpolant.
+
+\paragraph{One treatment for both cases.}
+Both cases integrate $\min[B,B_{\mathrm{cap}}]$ over the same
+piecewise-linear interpolant of $B$, so one routine serves both. Its
+quadrature nodes are the simulation's own sample times. The orbit is
+not sub-stepped: $a$, $e$ and the masses stay frozen at their $t_n$
+values for the whole evolution step, and only the integral is resolved
+on the finer sample grid.
+
+\paragraph{Nodes.}
+For a step $[\tau_n,\tau_{n+1}]$, the nodes are
+\begin{equation}
+    \tau_n,\quad\text{every sample strictly inside the step},\quad\tau_{n+1}.
+\end{equation}
+$B$ at the two outer nodes is linearly interpolated from the
+neighbouring samples. In Case~I there are many interior nodes; in the
+$1.46\,\mathrm{Myr}$ step examined in the prototype notebook there are
+87, about $0.013\,\mathrm{Myr}$ apart. In Case~II there are none, and
+the step is a single partial interval.
+
+\paragraph{Area of one interval.}
+Between two neighbouring nodes $B$ is a straight line. Its integral is
+a rectangle plus a triangle:
+\begin{equation}
+    \int_{\tau_k}^{\tau_{k+1}}B\,d\tau
+      =B_k\,\Delta\tau_k+\tfrac12\,(B_{k+1}-B_k)\,\Delta\tau_k
+      =\tfrac12\,(B_k+B_{k+1})\,\Delta\tau_k,
+    \qquad \Delta\tau_k=\tau_{k+1}-\tau_k .
+\end{equation}
+The trapezoid is therefore the average height times the width, and it
+is exact for a linear interpolant. The sum over intervals is the exact
+integral of the interpolant, so a finer grid would not change it. The
+difference $B_{k+1}-B_k$ enters only through the slope, which is used
+to locate the cap crossing below.
+
+\paragraph{Applying the cap within an interval.}
+A straight line crosses a horizontal ceiling at most once, so each
+interval falls into one of four cases:
+\begin{center}
+\begin{tabular}{lll}
+    $B_k$ & $B_{k+1}$ & accepted area on $[\tau_k,\tau_{k+1}]$ \\
+    \hline
+    below & below & $\tfrac12(B_k+B_{k+1})\,\Delta\tau_k$ \\
+    below & above & $\tfrac12(B_k+B_{\mathrm{cap}})(\tau_\ast-\tau_k)
+                   +B_{\mathrm{cap}}(\tau_{k+1}-\tau_\ast)$ \\
+    above & below & $B_{\mathrm{cap}}(\tau_\ast-\tau_k)
+                   +\tfrac12(B_{\mathrm{cap}}+B_{k+1})(\tau_{k+1}-\tau_\ast)$ \\
+    above & above & $B_{\mathrm{cap}}\,\Delta\tau_k$
+\end{tabular}
+\end{center}
+where the crossing point is
+\begin{equation}
+    \tau_\ast=\tau_k+\frac{B_{\mathrm{cap}}-B_k}{B_{k+1}-B_k}\,\Delta\tau_k .
+\end{equation}
+In a crossing interval, the part below the ceiling is a trapezoid whose
+height at $\tau_\ast$ is $B_{\mathrm{cap}}$, not the sample value. The
+part above is a rectangle at the ceiling, and the area between the line
+and the ceiling is rejected. The sample value on the far side of the
+ceiling never enters the area; it is used only to find $\tau_\ast$.
+For a partial interval at a step boundary, the interpolated endpoint
+lies on the same line, so using it in place of the sample gives the
+same $\tau_\ast$. The two crossing rows share one form: with
+$\ell=\min(B_k,B_{k+1})$ and $h=\max(B_k,B_{k+1})$,
+\begin{equation}
+    \Delta\tau_{\mathrm{below}}=\Delta\tau_k\,
+      \frac{B_{\mathrm{cap}}-\ell}{h-\ell},
+    \qquad
+    \text{area}=\tfrac12(\ell+B_{\mathrm{cap}})\,\Delta\tau_{\mathrm{below}}
+      +B_{\mathrm{cap}}\,(\Delta\tau_k-\Delta\tau_{\mathrm{below}}).
+\end{equation}
+
+\begin{center}
+\begin{tikzpicture}[x=2.2cm,y=1.4cm]
+    \fill[black!12] (0,0) -- (0,1.6) -- (1,2) -- (4,2) -- (4,0) -- cycle;
+    \fill[red!30] (1,2) -- (4,3.2) -- (4,2) -- cycle;
+    \draw[->] (0,0) -- (4.4,0) node[right] {$\tau$};
+    \draw[->] (0,0) -- (0,3.6) node[above] {$B$};
+    \draw[thick] (0,1.6) -- (4,3.2);
+    \draw[dashed] (-0.1,2) -- (4.3,2) node[right] {$B_{\mathrm{cap}}$};
+    \fill (0,1.6) circle (1.5pt) node[left] {$B_k$};
+    \fill (4,3.2) circle (1.5pt) node[right] {$B_{k+1}$};
+    \draw[dotted] (1,0) -- (1,2);
+    \draw[dotted] (4,0) -- (4,2);
+    \node[below] at (0,0) {$\tau_k$};
+    \node[below] at (1,0) {$\tau_\ast$};
+    \node[below] at (4,0) {$\tau_{k+1}$};
+    \node at (0.5,0.8) {\small trapezoid};
+    \node at (2.5,1.0) {\small rectangle $B_{\mathrm{cap}}(\tau_{k+1}-\tau_\ast)$};
+    \node at (3.35,2.3) {\small rejected};
+\end{tikzpicture}
+\end{center}
+
+\paragraph{Worked example (Case~I).}
+Measure $B$ in units of $B_{\mathrm{cap}}$ and time in Myr. The samples
+are $B=0.4,\,0.8,\,1.6,\,0.6$ at $\tau=0,\,1,\,2,\,3$, and the step runs
+from $0.5$ to $2.75$. The nodes are $[0.5,1,2,2.75]$, with interpolated
+end values $B(0.5)=0.6$ and $B(2.75)=0.85$.
+\begin{center}
+\begin{tabular}{llll}
+    interval & end values & case & accepted area \\
+    \hline
+    $[0.5,1]$ & $0.6\to0.8$ & below & $0.350$ \\
+    $[1,2]$ & $0.8\to1.6$ & crosses at $\tau_\ast=1.25$ & $0.225+0.750=0.975$ \\
+    $[2,2.75]$ & $1.6\to0.85$ & crosses at $\tau_\ast=2.6$ & $0.600+0.139=0.739$ \\
+    \hline
+    total & & & $2.064$
+\end{tabular}
+\end{center}
+Without the cap the integral is $2.469$; the rejected area is $0.405$.
+Since $w_iM_{\mathrm{tot},n}^2B_{\mathrm{cap},i}=f_{\mathrm{cap}}M_{i,n}/t_{\mathrm{S}}$,
+an area $A$ in units of $B_{\mathrm{cap}}\cdot\mathrm{Myr}$ gives
+$\Delta M_i/M_{i,n}=(1-\epsilon_r)f_{\mathrm{cap}}A\,\mathrm{Myr}/t_{\mathrm{S}}$.
+Here that is $0.9\times2.064/45=4.1\%$, for $\epsilon_r=0.1$ and
+$f_{\mathrm{cap}}=1$.
+
+A Case~II step from $1.2$ to $1.4$ has no interior nodes. Its single
+partial interval runs from $0.96$ to $1.12$, crosses at $\tau_\ast=1.25$,
+and gives $0.049+0.150=0.199$ (uncapped: $0.208$). The routine is
+unchanged.
+
+\paragraph{Shortcuts that fail.}
+Two simpler treatments give the wrong answer, and they err in opposite
+directions:
+\begin{itemize}
+    \item \textbf{Capping the step total},
+          $\min[\int B\,dt,\;B_{\mathrm{cap}}\Delta t]$, sees only the
+          step-averaged $B$. It gives $2.25$ in the example above,
+          overestimating by $9\%$, because short bursts above the ceiling
+          pass through whenever the average is below it.
+    \item \textbf{Clipping each sample to the ceiling and then using the
+          trapezoid} replaces the line from $0.8$ to $1.6$ with a line
+          from $0.8$ to $1$ across the whole interval. That cuts off the
+          area between the true crossing and the sample. It gives $1.944$,
+          underestimating by $6\%$.
+\end{itemize}
+For a $B$ that crosses the ceiling in every interval, alternating
+between $0.3$ and $2.0$ over eight $1\,\mathrm{Myr}$ intervals, the exact
+area is $6.95$. Capping the step total gives $8.00$ ($+15\%$), and
+clipping the samples gives $5.90$ ($-15\%$).
+
+\paragraph{Cost and the uncapped shortcut.}
+The ceiling depends on $M_n$, so it changes every step and the capped
+integral cannot be precomputed once. Each sample is visited by only one
+step, so the total cost is linear in the number of samples. When the
+cap is off, the precomputed cumulative trapezoid
+$C(\tau)=\int_0^\tau B\,d\tau'$ gives the step integral directly as
+$C(\tau_{n+1})-C(\tau_n)$, with $C$ quadratic within an interval.
+
+\paragraph{What the samples cannot show.}
+Linear interpolation cannot represent a burst that rises above the
+ceiling and falls back between two samples. As far as we know, AREPO
+writes a details entry at each of the BH's active timesteps. If so, the
+samples are the rates the simulation itself evaluated, and no
+information is lost relative to BRAHMA. This should be confirmed for the
+BRAHMA build.
+
+\paragraph{Is Case II needed?}
+Both cases were measured using the step sizes of the stored
+$f_{\mathrm{Edd}}=0.1$ cEvolution runs and the remnant tracks, for
+SM5\_TNG and SM5\_LW10\_LOWSPIN\_RICH\_TNG:
+\begin{itemize}
+    \item the median sample spacing is $0.05$--$0.13\,\mathrm{Myr}$;
+    \item the median Case~I step at $a>1\,\mathrm{pc}$ is
+          $1.2$--$1.7\,\mathrm{Myr}$, about 10 samples per step, but the
+          10th percentile is $0.15\,\mathrm{Myr}$, comparable to the
+          cadence;
+    \item Case~II covers $40$--$51\%$ of all steps, but only
+          $0.1$--$1.3\%$ of the evolution time and $0.1$--$3\%$ of
+          $\int B\,dt$;
+    \item most Case~II steps fall in the GW-driven inspiral (median
+          $a\sim10^{-4}\,\mathrm{pc}$), where the CFL step is far below
+          the cadence. However, 20\% of them, in about 60\% of the
+          SM5\_TNG binaries, lie at $a>1\,\mathrm{pc}$.
+\end{itemize}
+Case~I therefore carries nearly all of the accreted mass, so
+$\Delta t_{\mathrm{evol}}\gg\Delta T^{\mathrm{acc}}$ holds in the sense
+that matters. Case~II still occurs in every binary that approaches
+coalescence, so the code must handle it. The single routine above does
+so at no extra cost. The growth-step limit below shortens steps further,
+which raises the Case~II step count but not its share of the mass.
+
+\subsection{Accuracy and the step-size limit}
+
+Freezing the masses makes the update first order in
+$\Delta M/M$ per step. For pure uncapped Bondi growth with constant
+$\epsilon_r$, $dM/dt=(1-\epsilon_r)BM^2$ has the exact one-step solution
+\begin{equation}
+    \frac{1}{M_{\mathrm{tot}}(t_{n+1})}
+      =\frac{1}{M_{\mathrm{tot},n}}-(1-\epsilon_r)\int_{t_n}^{t_{n+1}}B\,dt.
+\end{equation}
+With the cap there is no closed form across a step, because the
+integrand switches between the Bondi and Eddington regimes every time
+$B(t)$ crosses the ceiling. The frozen-mass update with the cap,
+Eq.~\eqref{eq:component}, is therefore the scheme to implement. The
+exact solution serves only as a validation check in uncapped tests.
+
+The error is controlled by limiting the step to
+$\Delta M_{\mathrm{tot}}/M_{\mathrm{tot},n}\leq\epsilon$ (the CFL factor).
+The capped integral is monotonic in $\Delta t$, so the limiting step is
+found by accumulating it over the samples until
+$(1-\epsilon_r)M_{\mathrm{tot},n}\int\min[B,B_{\mathrm{cap}}]\,dt=\epsilon$.
+The cap bounds the growth rate by $(1-\epsilon_r)f_{\mathrm{cap}}/t_{\mathrm{S}}$
+per unit mass, so this limit is never shorter than
+$\epsilon\,t_{\mathrm{S}}/[(1-\epsilon_r)f_{\mathrm{cap}}]\approx5\,\mathrm{Myr}$
+for $\epsilon=0.1$ and $f_{\mathrm{cap}}=1$. With a finite cap, growth
+cannot run away. If the cap is switched off, flag any step with
+$(1-\epsilon_r)\int B\,dt\geq1/M_{\mathrm{tot},n}$.
+
+\paragraph{How much the cap matters.}
+For a rough measurement, growth was integrated on the native samples
+of each remnant's own track over the stored run's evolution time, with
+$\epsilon_r=0.1$ and $f_{\mathrm{cap}}=1$:
+\begin{itemize}
+    \item \textbf{SM5\_TNG:} median $\Delta M/M_0$ is $7.7\%$ uncapped
+          and $7.6\%$ capped. The cap binds at some point for $12\%$ of
+          binaries. Without it, $4\%$ grow by more than $10^4\times$.
+    \item \textbf{SM5\_LW10\_LOWSPIN\_RICH\_TNG:} median $36\%$
+          uncapped and $34\%$ capped. The cap binds for $31\%$, and
+          $18\%$ run away without it.
+\end{itemize}
+The cap barely changes the typical binary but is essential for the
+tail. Even with the cap, $131$ and $27$ binaries, respectively, still
+exceed $10^4\,M_0$. These are long-lived binaries that spend hundreds of
+Myr at the Eddington limit; check them once the coupled run exists.
+
+\section{Pre-CBD Phase: $a>1\,\mathrm{pc}$}
+
+Use proportional weights in Eq.~\eqref{eq:component}. The two ceilings
+coincide, so
+\begin{equation}
+    M_1(t_{n+1})=\frac{M_{\mathrm{tot}}(t_{n+1})}{1+q_0},
+    \qquad
+    M_2(t_{n+1})=\frac{q_0M_{\mathrm{tot}}(t_{n+1})}{1+q_0},
+    \qquad\text{so}\quad
+    \frac{M_2}{M_1}(t_{n+1})=q_0.
+\end{equation}
+At every step, the updated $(M_1,M_2)$ are used in $da/dt$ and $de/dt$
+for the active hardening mechanisms (dynamical friction, stellar
+scattering, GW emission). The pre-CBD orbit and the pre-CBD growth are
+therefore one coupled calculation, with no separate fixed-mass run.
+
+\section{CBD Phase: $a\leq1\,\mathrm{pc}$}
+
+At the first step with $a\leq1\,\mathrm{pc}$, the CBD evolution is
+switched on. At that moment $q=q_0$ and $e=e_{1\mathrm{pc}}$, so the
+first split uses $\lambda(q_0,e_{1\mathrm{pc}})$, interpolated from the
+Siwek+22 tables:
+\begin{equation}
+    \lambda(q,e)=\frac{\dot M_2}{\dot M_1}.
+\end{equation}
+This preferential-accretion ratio is distinct from an Eddington ratio.
+Over each step, $\Delta M_1$ and $\Delta M_2$ follow from
+Eq.~\eqref{eq:component} with $w_1=1/(1+\lambda)$ and
+$w_2=\lambda/(1+\lambda)$. While neither cap binds, these reduce to
+\begin{equation}
+    \Delta M_1=\frac{\Delta M_{\mathrm{tot}}}{1+\lambda},
+    \qquad
+    \Delta M_2=\frac{\lambda\,\Delta M_{\mathrm{tot}}}{1+\lambda},
+\end{equation}
+\begin{equation}
+    M_1(t_{n+1})=M_1(t_n)+\Delta M_1,
+    \qquad
+    M_2(t_{n+1})=M_2(t_n)+\Delta M_2.
+\end{equation}
+When a cap binds, $\Delta M_2/\Delta M_1$ falls below $\lambda$. Over the
+same step, $a$ and $e$ evolve under
+$\dot a_{\mathrm{CBD}}+\dot a_{\mathrm{other}}$ and
+$\dot e_{\mathrm{CBD}}+\dot e_{\mathrm{other}}$ (Siwek+23 torques plus
+the other mechanisms), evaluated with the masses at the start of the
+step.
+
+After the update, recompute
+\begin{equation}
+    q=\frac{\min(M_1,M_2)}{\max(M_1,M_2)}\leq1,
+\end{equation}
+relabelling primary and secondary if the secondary has overtaken the
+primary, while keeping track of the physical component identities.
+The next step evaluates $\lambda(q,e)$ at the new $(q,e)$ and repeats.
+Check the Siwek+22 and Siwek+23 table domains ($e$ up to $0.8$) and
+clip explicitly rather than extrapolating silently.
+
+\section{Algorithm}
+
+\begin{enumerate}[label=\arabic*.]
+    \item Read the numerical-merger state and the remnant's $B(t)$
+          history on the chosen window, as elapsed time since the
+          merger. Record later merger events in the chain.
+    \item Precompute the cumulative integral $C(\tau)$ of the
+          piecewise-linear $B(\tau)$. It serves only as a shortcut when
+          the cap is off: the capped integrals, including the smoothed
+          torque rate, depend on each step's ceiling and are computed per
+          step.
+    \item Initialise $(t,a,e,M_1,M_2)=(t_0,a_0,e_0,M_{10},M_{20})$.
+    \item At each step, evaluate $da/dt$ and $de/dt$ with the current
+          masses. Choose $\Delta t_{\mathrm{evol}}$ from the orbital
+          rates and the growth limit
+          $\Delta M_{\mathrm{tot}}/M_{\mathrm{tot}}\leq\epsilon$.
+    \item Set the weights: proportional if $a>1\,\mathrm{pc}$;
+          $\lambda(q,e)$ from Siwek+22 at the start-of-step state if
+          $a\leq1\,\mathrm{pc}$, which also switches on the Siwek+23
+          torques.
+    \item Compute each component's Eddington ceiling,
+          $B_{\mathrm{cap},i}=f_{\mathrm{cap}}M_{i,n}/
+          (t_{\mathrm{S}}w_iM_{\mathrm{tot},n}^2)$, from the start-of-step
+          masses and weights. This is done at every step, in both phases.
+    \item Compute $\Delta M_1$ and $\Delta M_2$ from
+          Eq.~\eqref{eq:component}. Integrate $\min[B,B_{\mathrm{cap},i}]$
+          over the samples in the step (Case~I) or over the interpolant
+          (Case~II), capping each sample interval rather than the step
+          total, and multiply by $(1-\epsilon_r)\,w_iM_{\mathrm{tot},n}^2$.
+    \item Advance $a$, $e$, $M_1$, $M_2$. Reorder the components and
+          update $q$.
+    \item Stop at coalescence or the time endpoint. Apply the
+          end-of-history policy (Section~8) once $\tau$ passes the
+          last usable sample. Save masses, orbital variables,
+          $\Delta M_{\mathrm{tot}}$ per step, $\lambda$, the number of
+          samples per step, the time each component spent capped, and
+          the merger-history annotations.
+\end{enumerate}
+
+\section{Changes from the Previous Version of This Plan}
+
+\begin{itemize}
+    \item \textbf{Masses now grow during the pre-CBD orbit.} The
+          previous plan ran the orbit to $1\,\mathrm{pc}$ at fixed
+          $M_{10},M_{20}$ and integrated the growth separately. Now
+          the updated masses feed $da/dt$ and $de/dt$ at every step,
+          so $t_{1\mathrm{pc}}$ and $e_{1\mathrm{pc}}$ already include
+          pre-CBD growth.
+    \item \textbf{Step-wise frozen-mass update replaces the coupled
+          ODE.} Growth over a step uses the start-of-step masses and the
+          integral of $K$ across the step, with the explicit Case~I and
+          Case~II treatment of the sampling cadence.
+    \item \textbf{The Eddington cap is kept, but applied inside the
+          step.} The cap and the $(1-\epsilon_r)$ retained fraction from
+          the previous plan become a ceiling on $B(t)$, evaluated at the
+          native sample cadence within each frozen-mass step. Each
+          component is capped after the split.
+\end{itemize}
+
+\section{Open Choices}
+
+\begin{enumerate}[label=\arabic*.]
+    \item \textbf{Cap parameters.} The baseline is $f_{\mathrm{cap}}=1$
+          and $\epsilon_r=0.1$. Open questions: whether supply rejected
+          by one component's cap should pass to the other, and whether
+          to cap the components or only the total inside the CBD.
+    \item \textbf{Rate used to normalise the CBD torques.} The Siwek+23
+          rates scale as $\dot M/M_{\mathrm{tot}}$, where $\dot M$ is the
+          accretion rate onto the binary. The integrator evaluates rates
+          at points in time, but $B(t)$ swings 2--3 dex on Myr timescales,
+          so a point value aliases. Recommended: the accepted (capped,
+          before the radiative loss) rate, averaged over a fixed
+          smoothing time $\tau_s$ (a few Myr) centred on the current
+          time:
+          $\dot M=M_{\mathrm{tot}}^2\tau_s^{-1}\sum_iw_i
+          \int_{\tau-\tau_s/2}^{\tau+\tau_s/2}\min[B,B_{\mathrm{cap},i}]\,d\tau'$.
+          It depends only on the current state, and $\tau_s\to0$
+          recovers the point value. Decide whether to use this accepted
+          rate or the uncapped supply.
+    \item \textbf{Before the first sample and after the last.} The first
+          sample can lie some time after the merger
+          (\texttt{first\_sample\_dt\_yr}). Choose between holding the
+          first value back to $t_0$ and zero accretion. After the last
+          sample, zero accretion leaves the CBD torques at zero, so CBD-phase
+          binaries then evolve under GW emission alone. Alternatively,
+          hold the window-averaged $B$. Count the binaries affected
+          by either choice.
+    \item \textbf{Strict, swallow, or chained window} (Section~2.2).
+          Chaining continues the history through the BH that swallows
+          the remnant. Across five runs it covers 91--98\% of the stored
+          runs' full evolutions, compared with 72--79\% for swallow and
+          33--47\% for strict.
+    \item \textbf{A step that crosses $1\,\mathrm{pc}$.} The split uses
+          the start-of-step separation. Optionally shorten the step so it
+          ends at $a=1\,\mathrm{pc}$.
+\end{enumerate}
+
+\section{Implementation in Holodeck}
+
+\subsection{Where the code changes go}
+
+Work on the \texttt{accretion-from-sim} branch of the active checkout
+(\texttt{mbhb\_evolution/holodeck}), which currently sits at the tip
+of \texttt{dev} with the uncommitted measured-host changes. Commit
+those first, so the accretion work is a separate set of commits.
+
+The time-based integrator \texttt{cEvolution}
+(\texttt{holodeck/discrete/evolution.py}) already evolves masses. Each
+step takes a predictor and a corrector, and both currently update
+\texttt{mass[right] = mass[left] + mdot * dt}, with \texttt{mdot} from
+\texttt{Accretion.mdot\_total} and \texttt{Accretion.pref\_acc}.
+\texttt{CBD\_Torques} (\texttt{holodeck/hardening.py}) normalises the
+Siwek+23 rates by \texttt{evo.\_acc.mdot\_total}. It has no separation
+check of its own: the CBD is confined to $a\leq1\,\mathrm{pc}$ only
+because \texttt{mdot\_total} returns zero above $1\,\mathrm{pc}$ when
+\texttt{subpc=True}.
+
+The design is:
+\begin{itemize}
+    \item A new accretion class holds the per-merger $B(\tau)$ histories.
+          It returns the step's mass increment $(\Delta M_1,\Delta M_2)$
+          directly from the capped integral of Eq.~\eqref{eq:component},
+          so the mass update no longer goes through a rate times
+          $\Delta t$.
+    \item \texttt{cEvolution} calls that increment in place of
+          \texttt{mdot * dt} whenever the accretion object provides it.
+          The existing \texttt{Accretion} path stays unchanged.
+    \item \texttt{CBD\_Torques} gets an explicit $a\leq1\,\mathrm{pc}$
+          gate, because pre-CBD accretion is now non-zero above
+          $1\,\mathrm{pc}$.
+    \item The histories are indexed by the population row.
+          \texttt{cEvolution}'s \texttt{bin} counts only kept binaries,
+          so the kept-to-row map \texttt{np.flatnonzero(evo.\_keep)}
+          must be applied. This is the same misalignment hazard as the
+          measured-host arrays.
+\end{itemize}
+
+\subsection{Code to-do list}
+
+\paragraph{Data product (this repository, \texttt{py\_files/}).}
+\begin{todolist}
+    \item \texttt{kt\_windows\_from\_tracks.py}: if the swallow window
+          is adopted, also write its sample offsets and lengths. At
+          present only \texttt{swallow\_duration\_yr} is stored.
+    \item New exporter (e.g.\ \texttt{environment\_for\_holodeck.py}):
+          for each row of the
+          \texttt{galaxy-mergers\_brahma\_<run>\_holodeck.hdf5} file, write
+          ragged arrays \texttt{env\_offset}, \texttt{env\_length},
+          \texttt{tau\_s} (seconds since merger), \texttt{B\_cgs}, and
+          \texttt{cumulative\_B} (trapezoid, so it is exact for the linear
+          interpolant). Also write \texttt{merger\_time\_yr} and the later
+          merger times in the chain.
+    \item Match exporter rows to holodeck rows by
+          (\texttt{BH\_ID\_remnant}, merger scale factor), not by row
+          order, and record the matched row index in the file. Report
+          unmatched mergers.
+    \item Record in the file attributes which window was used, the
+          $B/K$ constant, and the start- and end-of-history policies.
+\end{todolist}
+
+\paragraph{\texttt{holodeck/accretion.py}.}
+\begin{todolist}
+    \item New class \texttt{Accretion\_Environment(Accretion)}. Its
+          constructor reads the exporter file and takes
+          \texttt{cbd\_radius=PC}, \texttt{torque\_smoothing\_time},
+          \texttt{history\_start\_policy}, \texttt{history\_end\_policy},
+          \texttt{cap\_factor=1.0} (\texttt{None} disables the cap) and
+          \texttt{radiative\_efficiency=0.1}. It reuses the parent's Siwek+22
+          $\lambda(q,e)$ interpolant (\texttt{accmod='Siwek22'}).
+    \item \texttt{\_population\_row(evo, bin)}: map the kept-binary
+          index to the population row through \texttt{evo.\_keep}, and
+          cache the map.
+    \item \texttt{\_time\_since\_merger(evo, bin, step)}:
+          \texttt{evo.\_tlook\_init[bin] - evo.tlook[step]}.
+    \item \texttt{capped\_integral(row, tau\_start, tau\_end, ceiling)}:
+          integrate $\min[B,\texttt{ceiling}]$ over the piecewise-linear
+          $B$, with partial intervals at both ends and a split where the
+          interpolant crosses the ceiling. Vectorise it over the samples
+          in the step. With \texttt{ceiling=inf}, take the
+          cumulative-$C$ shortcut. It covers Case~I and Case~II and
+          applies the start- and end-of-history policies. Also return
+          the samples inside the step and the time spent above the
+          ceiling.
+    \item \texttt{delta\_mass(evo, bin, step, dt)}: set the weights $w_i$
+          (proportional for $a>$\texttt{cbd\_radius}; otherwise
+          $\lambda(q,e)$ at the start-of-step state, mapped to the
+          component index that is currently the primary). Return
+          $\Delta M_i=(1-\epsilon_r)w_iM_{\mathrm{tot}}^2\,
+          \texttt{capped\_integral}(\dots,B_{\mathrm{cap},i})$ as a
+          length-2 array. Record the $\lambda$ used and the capped time
+          per component.
+    \item \texttt{mdot\_total(evo, step, bin)}: return the smoothed
+          accepted rate (Section~8, item~2), computed with
+          \texttt{capped\_integral} over $[\tau-\tau_s/2,\tau+\tau_s/2]$,
+          with no zeroing above $1\,\mathrm{pc}$. Only the CBD torques
+          consume it.
+    \item \texttt{pref\_acc(...)}: return the per-component split of that
+          rate. It is used for the stored \texttt{mdot} and for the
+          default timestep estimate.
+    \item \texttt{max\_timestep(evo, bin, step, cfl)}: accumulate the
+          capped integral over the samples ahead of $\tau_n$ until
+          $\Delta M_{\mathrm{tot}}/M_{\mathrm{tot}}=$\texttt{cfl}, then
+          solve within the last interval. Return \texttt{inf} when the
+          remaining history integrates to less than that.
+    \item Clip $(q,e)$ to the Siwek+22 table domain before
+          \texttt{RectBivariateSpline.ev}, and count the clipped
+          evaluations.
+    \item With the cap disabled, flag runaway steps where
+          $(1-\epsilon_r)\int B\,dt\geq1/M_{\mathrm{tot}}$.
+\end{todolist}
+
+\paragraph{\texttt{holodeck/discrete/evolution.py} (\texttt{cEvolution}).}
+\begin{todolist}
+    \item In \texttt{evolve()}, at both mass updates (predictor and
+          corrector): if \texttt{hasattr(self.\_acc, 'delta\_mass')}, set
+\begin{verbatim}
+delta = self._acc.delta_mass(self, bin, left, dt)
+self.mass[right, :] = self.mass[left] + delta
+\end{verbatim}
+          and store \texttt{self.mdot[right] = delta / dt} so that
+          \texttt{at()} and \texttt{gwb()} stay meaningful. Use the frozen
+          start-of-step masses, as in the notes; do not average the
+          left and right rates for the mass.
+    \item In \texttt{\_get\_timestep\_from\_rates()}: replace
+          \texttt{dt\_mdot} with \texttt{acc.max\_timestep} when it is
+          available. Guard the existing \texttt{mass / mdot} against
+          $\dot M=0$.
+    \item Optional: when $a>1\,\mathrm{pc}$ and $\dot a<0$, add the limit
+          \texttt{(sepa - PC) / |dadt|} so that a step lands on
+          $1\,\mathrm{pc}$.
+    \item Store per-step diagnostics: samples per step (to verify
+          Case I or II), $\lambda$, capped time per component, a CBD-on
+          flag, and a history-ended flag. Trim and expand them alongside the other step arrays.
+    \item Keep the final \texttt{assert np.all(mfinal >= minit)}. Add a
+          check that the pre-CBD steps preserve $q_0$ to round-off.
+\end{todolist}
+
+\paragraph{\texttt{holodeck/hardening.py} (\texttt{CBD\_Torques}).}
+\begin{todolist}
+    \item Gate explicitly: return $\dot a=\dot e=0$ when
+          \texttt{sepa > PC} (if \texttt{self.subpc}), instead of relying
+          on \texttt{mdot\_total} being zero there. This is harmless for
+          the existing \texttt{Accretion} class.
+    \item Clip $(q,e)$ to the Siwek+23 table domain ($q\in[0.1,1]$,
+          $e\in[0,0.8]$) before evaluating the interpolants.
+    \item Update the docstring: \texttt{mdot} is the smoothed
+          accepted environmental rate when \texttt{Accretion\_Environment}
+          is used.
+\end{todolist}
+
+\paragraph{Driver and validation.}
+\begin{todolist}
+    \item Notebook or script: build \texttt{Pop\_cosmosim} as now and
+          \texttt{Accretion\_Environment(env\_file, ...)}, then run
+          \texttt{cEvolution(pop, [Hard\_GW, Dynamical\_Friction\_NFW,
+          Sesana\_Scattering, CBD\_Torques], acc=acc)}. Add a SLURM
+          script that runs this over the usable runs.
+    \item $B\equiv0$: masses stay constant, and the orbit matches an
+          \texttt{acc=None} run.
+    \item Constant $B$, cap off: $M_{\mathrm{tot}}(t)$ matches the exact
+          solution $[1/M_0-(1-\epsilon_r)Bt]^{-1}$, and converges as
+          \texttt{cfl} and \texttt{\_TIME\_STEP\_MAX} decrease.
+    \item $B\gg B_{\mathrm{cap}}$ throughout: growth matches the
+          Eddington-limited exponential
+          $M_0\exp[(1-\epsilon_r)f_{\mathrm{cap}}t/t_{\mathrm{S}}]$.
+    \item Synthetic piecewise-linear $B$ crossing a ceiling:
+          \texttt{capped\_integral} equals fine quadrature of
+          $\min[B,B_{\mathrm{cap}}]$, both for steps spanning many
+          samples (Case~I) and for steps inside one interval (Case~II).
+          It is below the step-total cap whenever $B$ crosses the
+          ceiling.
+    \item Uncapped CBD steps give $\Delta M_2/\Delta M_1=\lambda$; capped
+          steps give a smaller ratio. Pre-CBD steps preserve $q_0$ with
+          the cap on.
+    \item Kept-index mapping: drop a binary from the population and check
+          that every later binary still receives its own history.
+    \item SM5\_TNG end to end: the fraction of steps in Case II per
+          binary, the number of clipped Siwek evaluations, the fraction
+          of binaries and of time at the cap, and the number of binaries
+          hitting the start or end of history.
+          Compare $(t_{1\mathrm{pc}},e_{1\mathrm{pc}})$, final masses,
+          and the GWB with the stored $f_{\mathrm{Edd}}=0.1$ run.
+\end{todolist}
+
+\end{document}

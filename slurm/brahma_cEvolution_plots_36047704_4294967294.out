@@ -1,0 +1,55 @@
+=== Building evolutions for SM5_FOF3000_STOCHASTIC_DGB_1e3_ESD_1e5 (task ) -> /home/pranavsatheesh/mbhb_evolution/mbhb_ecc_project/Data ===
+
+=== Seed model: galaxy-mergers_brahma_SM5_FOF3000_STOCHASTIC_DGB_1e3_ESD_1e5_holodeck ===
+self.sepa.min()=np.float64(4.850365595192899e+21), self.sepa.max()=np.float64(1.0286367614543924e+23)
+No zero-mass BHs found in this merger tree file!
+self._use_mstar_tot_as_mbulge=False
+self.mbulge.min()=np.float64(3.8084545707167943e+39), self.mbulge.max()=np.float64(3.078488825695357e+44)
+self.mstar_tot.min()=np.float64(4.55316582996494e+39), self.mstar_tot.max()=np.float64(7.524595896121301e+44)
+No zero-mass bulges found in this merger tree file!
+09:24:29 WARNING : Redefining mass ratio to be always <= 1. [population.py:_init]
+sample volume = 1.849e+77 [cgs] = 6292 [Mpc^3]; vol^(1/3) = 18.46 [Mpc]
+Read 379 mergers from file.
+self.sepa.min()=np.float64(4.850365595192899e+21), self.sepa.max()=np.float64(1.0286367614543924e+23)
+No zero-mass BHs found in this merger tree file!
+self._use_mstar_tot_as_mbulge=False
+self.mbulge.min()=np.float64(3.8084545707167943e+39), self.mbulge.max()=np.float64(3.078488825695357e+44)
+self.mstar_tot.min()=np.float64(4.55316582996494e+39), self.mstar_tot.max()=np.float64(7.524595896121301e+44)
+No zero-mass bulges found in this merger tree file!
+09:24:29 WARNING : Redefining mass ratio to be always <= 1. [population.py:_init]
+sample volume = 1.849e+77 [cgs] = 6292 [Mpc^3]; vol^(1/3) = 18.46 [Mpc]
+Read 379 mergers from file.
+  evolving model 'nCBD' (f_edd=0.0) ...
+self.sepa.min()=np.float64(4.850365595192899e+21), self.sepa.max()=np.float64(1.0286367614543924e+23)
+No zero-mass BHs found in this merger tree file!
+self._use_mstar_tot_as_mbulge=False
+self.mbulge.min()=np.float64(3.8084545707167943e+39), self.mbulge.max()=np.float64(3.078488825695357e+44)
+self.mstar_tot.min()=np.float64(4.55316582996494e+39), self.mstar_tot.max()=np.float64(7.524595896121301e+44)
+No zero-mass bulges found in this merger tree file!
+09:26:30 WARNING : Redefining mass ratio to be always <= 1. [population.py:_init]
+sample volume = 1.849e+77 [cgs] = 6292 [Mpc^3]; vol^(1/3) = 18.46 [Mpc]
+Read 379 mergers from file.
+  evolving model '$f_{\rm Edd}=0.01$' (f_edd=0.01) ...
+self.sepa.min()=np.float64(4.850365595192899e+21), self.sepa.max()=np.float64(1.0286367614543924e+23)
+No zero-mass BHs found in this merger tree file!
+self._use_mstar_tot_as_mbulge=False
+self.mbulge.min()=np.float64(3.8084545707167943e+39), self.mbulge.max()=np.float64(3.078488825695357e+44)
+self.mstar_tot.min()=np.float64(4.55316582996494e+39), self.mstar_tot.max()=np.float64(7.524595896121301e+44)
+No zero-mass bulges found in this merger tree file!
+09:28:39 WARNING : Redefining mass ratio to be always <= 1. [population.py:_init]
+sample volume = 1.849e+77 [cgs] = 6292 [Mpc^3]; vol^(1/3) = 18.46 [Mpc]
+Read 379 mergers from file.
+  evolving model '$f_{\rm Edd}=0.1$' (f_edd=0.1) ...
+self.sepa.min()=np.float64(4.850365595192899e+21), self.sepa.max()=np.float64(1.0286367614543924e+23)
+No zero-mass BHs found in this merger tree file!
+self._use_mstar_tot_as_mbulge=False
+self.mbulge.min()=np.float64(3.8084545707167943e+39), self.mbulge.max()=np.float64(3.078488825695357e+44)
+self.mstar_tot.min()=np.float64(4.55316582996494e+39), self.mstar_tot.max()=np.float64(7.524595896121301e+44)
+No zero-mass bulges found in this merger tree file!
+09:30:51 WARNING : Redefining mass ratio to be always <= 1. [population.py:_init]
+sample volume = 1.849e+77 [cgs] = 6292 [Mpc^3]; vol^(1/3) = 18.46 [Mpc]
+Read 379 mergers from file.
+  evolving model '$f_{\rm Edd}=1$' (f_edd=1.0) ...
+  saved -> /home/pranavsatheesh/mbhb_evolution/mbhb_ecc_project/Data/evolution_galaxy-mergers_brahma_SM5_FOF3000_STOCHASTIC_DGB_1e3_ESD_1e5_holodeck.pkl
+
+Done.

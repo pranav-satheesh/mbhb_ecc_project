@@ -1,0 +1,301 @@
+% Fragment: include with \input{data_product_pipeline.tex} inside \begin{document}.
+% Needs only amsmath, enumitem and tikz; no tikz libraries.
+
+\section{BRAHMA Data Products}
+\label{sec:data-products}
+
+Two HDF5 files are built for each BRAHMA run: a merger file and an accretion
+file. The accretion file has one row per row of the merger file, so all
+per-merger arrays share one row number. Figure~\ref{fig:pipeline} shows the chain
+and Table~\ref{tab:stages} lists what builds each step.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+    box/.style={draw, rounded corners=2pt, align=center, inner sep=4pt,
+                minimum width=6.4cm, font=\small},
+    source/.style={box, dashed},
+    arrow/.style={->, >=stealth, thick}]
+  \node[source] (simulation) at (0, 0)
+    {BRAHMA catalogues\\[-1pt]\scriptsize merger catalogue, groups, SubLink tree};
+  \node[source] (details) at (7.6, 0)
+    {\texttt{blackhole\_details}\\[-1pt]\scriptsize $\sim$1\,Myr samples of every BH};
+  \node[box] (merger) at (0, -2)
+    {merger file\\[-1pt]\scriptsize \texttt{bh-mergers\_brahma\_<run>\_holodeck.hdf5}};
+  \node[box] (accretion) at (7.6, -2)
+    {accretion file\\[-1pt]\scriptsize \texttt{bh-accretion\_brahma\_<run>.hdf5}};
+  \node[box] (holodeck) at (3.8, -4)
+    {\texttt{Pop\_cosmosim} $\rightarrow$ \texttt{cEvolution}};
+  \draw[arrow] (simulation) -- (merger);
+  \draw[arrow] (simulation) -- (accretion);
+  \draw[arrow] (details) -- (accretion);
+  \draw[arrow] (merger) -- (accretion);
+  \draw[arrow] (merger) -- (holodeck);
+  \draw[arrow, dashed] (accretion) -- node[right, font=\scriptsize, xshift=2pt] {planned} (holodeck);
+\end{tikzpicture}
+\caption{Order in which the data products are built. Dashed boxes are simulation
+inputs and solid boxes are files written by this project. The dashed arrow is not
+in use yet: the accretion histories have not been connected to
+\texttt{cEvolution}.}
+\label{fig:pipeline}
+\end{figure}
+
+\begin{table}[ht]
+\centering
+\small
+\begin{tabular}{@{}p{2.5cm} p{6cm} p{6.5cm}@{}}
+\hline
+Step & Script & Run by \\
+\hline
+Merger file &
+\texttt{bh\_merger\_file\_\allowbreak from\_brahma.py} &
+\texttt{bh\_merger\_rates\_\allowbreak cbd.ipynb} \\
+Details file (three runs) &
+\texttt{consolidate\_\allowbreak bh\_details.py} &
+\texttt{create\_bh\_accretion\_\allowbreak files.slurm}, where needed \\
+Accretion file &
+\texttt{bh\_accretion\_\allowbreak from\_brahma.py} &
+\texttt{create\_bh\_accretion\_\allowbreak files.slurm} \\
+\hline
+\end{tabular}
+\caption{What builds each data product.}
+\label{tab:stages}
+\end{table}
+
+\subsection{Merger file}
+
+Each row is one BH merger recorded by the simulation, sorted by merger scale
+factor. The script brackets every merger between the two snapshots it falls
+between, groups mergers that share a BH inside one snapshot gap into a chain, and
+takes the host of the BH left standing at the end of the chain as the
+\emph{descendant}. The two progenitor hosts are the subhalos of $\mathrm{BH\_ID1}$
+and $\mathrm{BH\_ID2}$ at the snapshot before the merger. Indices $0$, $1$, $2$
+of the component axis are the host of $\mathrm{BH\_ID1}$, the host of
+$\mathrm{BH\_ID2}$, and the descendant.
+
+Two fields come from the merger catalogue, not from a host galaxy:
+\texttt{SubhaloBHMass[:, :2]} holds the masses of the two merging BHs, and
+\texttt{time[:, 2]} holds the merger scale factor. \texttt{Pop\_cosmosim} reads
+these as the binary masses and \texttt{scafa}. Table~\ref{tab:host-properties}
+lists how the host fields are used.
+
+\paragraph{Selection.} A merger is kept if all of the following hold.
+\begin{enumerate}[nosep]
+  \item The descendant host is resolved.
+  \item The descendant host has at least $10$ star particles
+        (\texttt{--min-nstar 10}). A cut of $100$ would truncate the catalogue at
+        $z\approx10$.
+  \item The two BHs are not both still at the seed mass (\texttt{--drop-seed-seed}).
+        Such pairs have $q\approx1$ by construction and come from the seeding
+        prescription.
+  \item Both progenitor hosts are resolved and have non-zero stellar half-mass
+        radius and non-zero stellar mass inside
+        \texttt{SubhaloMassInRadType} (\texttt{--require-progenitor-hosts}).
+        \texttt{Pop\_cosmosim} needs the radii for the initial separation and
+        refuses a file with a zero value of the second field.
+\end{enumerate}
+Mergers with no accompanying galaxy merger (\texttt{same\_subhalo}$=1$) are kept
+and flagged. For SM5\_TNG, the recorded $29{,}483$ mergers fall to $14{,}326$
+after the star-particle cut and to $5{,}310$ after all cuts. The fourth cut removes
+most of those: $8{,}942$ of the $14{,}326$ fail it, and $7{,}298$ of those have
+resolved progenitors with no stellar mass. It lowers the kept fraction with
+redshift, from $51\%$ at $z<2$ to $20\%$ at $z>8$.
+
+\subsection{Accretion file}
+
+\texttt{bh\_accretion\_from\_brahma.py} builds one accretion file per run. For
+every row of the merger file it follows the remnant BH
+(\texttt{BH\_ID\_remnant}) forward from the merger through
+\texttt{blackhole\_details}, which samples each BH about every
+$1.3\,\mathrm{Myr}$ (median). The per-sample quantity it stores is
+\begin{equation}
+  B(t)=\frac{\dot M_{\rm Bondi}(t)}{M_{\rm BH}(t)^2}=4\pi G^2K(t),
+  \qquad K=\frac{\rho}{c_s^3},
+  \label{eq:B-from-track}
+\end{equation}
+in cgs, as float64 because its values lie below the float32 range. The details
+column \texttt{BH\_Mdot} is the Bondi estimate, a median of $3.2$\,dex above the
+rate BRAHMA applied, so $B$ describes the gas supply and not the simulated
+accretion. $B$ does not depend on the simulated BH's mass, so a history can pass
+from one BH to another without changing its normalisation.
+
+\paragraph{Windows.} Each history starts at the remnant's first sample at or after
+the merger and ends by one of three rules, all stored in the same file:
+\begin{itemize}[nosep]
+  \item \emph{strict}: at the next merger involving the remnant, whoever survives;
+  \item \emph{swallow}: when the remnant is itself swallowed;
+  \item \emph{chained}: at each swallow, continue with the BH that swallowed it,
+        until a BH reaches the end of its details record.
+\end{itemize}
+The details are loaded for every BH on any remnant's swallow chain, so no chained
+history ends for lack of a successor. A sample at exactly a swallow scale factor
+belongs to the swallowing BH, so samples are never counted twice. For SM5\_TNG
+the median window is $164\,\mathrm{Myr}$ (strict), $2.4\,\mathrm{Gyr}$ (swallow)
+and $11.6\,\mathrm{Gyr}$ (chained).
+
+\paragraph{Layout.} Samples are stored once per BH in flat arrays,
+\texttt{time\_yr} and \texttt{bondi\_coefficient}, because many mergers share a
+remnant and many chains share a swallower (SM5\_TNG: $5{,}310$ mergers, $2{,}024$
+BHs, $2.8\times10^{7}$ samples). The strict and swallow windows of merger $i$ are
+\begin{equation}
+  \texttt{window\_offset}[i]\;\le\;j\;<\;\texttt{window\_offset}[i]+\texttt{length}[i],
+\end{equation}
+with \texttt{length} being \texttt{strict\_length} or \texttt{swallow\_length}. A
+chained window crosses several BHs, so it is the concatenation of
+\texttt{chain\_segment\_count}$[i]$ entries of the \texttt{segment\_*} arrays,
+starting at \texttt{chain\_segment\_offset}$[i]$. The time since the merger is
+$t_j-\texttt{merger\_time\_yr}[i]$. The option \texttt{--with-diagnostics} also
+writes the applied accretion rate and the raw details columns.
+
+\subsection{Indexing between files}
+
+Row $i$ of the merger file and of the accretion file is the same merger. The
+accretion file stores \texttt{BH\_ID\_remnant} and the SHA-256 of the merger file
+it was built from, so a reader can detect a rebuilt merger file. The pair
+($\mathrm{BH\_ID\_remnant}$, merger scale factor) is not a unique key: SM5\_TNG
+has $5{,}278$ distinct pairs for $5{,}310$ rows, because some rows repeat the same
+($\mathrm{BH\_ID1}$, $\mathrm{BH\_ID2}$, scale factor) entry.
+
+A binary in a stored \texttt{cEvolution} run is numbered among the kept binaries
+only, because \texttt{cEvolution} drops binaries with initial $z\le10^{-3}$. Its
+merger-file row is
+\begin{equation}
+  i=\texttt{flatnonzero}(\texttt{evo.\_keep})[\,\texttt{bin}\,].
+\end{equation}
+
+\subsection{Coverage and limits}
+
+Accretion files are built for the five repositioning runs: SM5\_TNG,
+SM5\_LW10\_TNG, SM5\_LW10\_\allowbreak LOWSPIN\_TNG,
+SM5\_LW10\_\allowbreak LOWSPIN\_\allowbreak RICH\_TNG and
+SM5\_FOF3000\_\allowbreak STOCHASTIC\_\allowbreak DGB\_1e3\_\allowbreak ESD\_1e5. The two DFD runs write no
+repositioning events, so they have merger files only. Three runs ship only the raw
+\texttt{blackhole\_details} text files, which are first merged into one HDF5 file.
+The details file writes \texttt{ScaleFactor} to six decimals, so rows sharing one
+value are collapsed to the last entry ($4\%$ of the loaded rows in SM5\_TNG, $13\%$
+in SM5\_LW10\_\allowbreak LOWSPIN\_\allowbreak RICH\_TNG).
+
+\section{Binary Hardening in Holodeck}
+\label{sec:hardening}
+
+\texttt{cEvolution} evolves each binary separately with a predictor--corrector
+step. The step is limited by a CFL factor of $0.1$ on each rate and by
+$0.1\,\mathrm{Gyr}$. Evolution stops at $a<1.001\,r_{\rm ISCO}$ or at
+$z\le10^{-3}$. The rates of the four models below are added linearly, and
+$e$ is capped at $0.999$. Binaries start at the sum of the two progenitor stellar
+half-mass radii (median $2.8\,\mathrm{kpc}$ in SM5\_TNG) with $e_0=0.01$.
+
+\paragraph{Gravitational waves} (\texttt{Hard\_GW}). The orbit-averaged rates of
+Peters (1964), so that $\dot a$ scales as $-m_1m_2M\,F(e)/a^{3}$.
+
+\paragraph{Dynamical friction} (\texttt{Dynamical\_\allowbreak Friction\_\allowbreak NFW}). Chandrasekhar
+friction on the secondary in an NFW halo,
+\begin{equation}
+  \dot v=-2\pi\,\frac{G^2M_{\rm eff}\,\rho_{\rm NFW}\ln\Lambda}{v^2},\qquad
+  \dot a=\frac{2\,t_{\rm dyn}\,\dot v}{\mathcal{A}},\qquad \ln\Lambda=10,
+\end{equation}
+with $v^2=v_{\rm circ}^2+v_{\rm orb}^2$ and $|\dot a|\le v$. The effective mass is
+$M_{\rm eff}=m_2\,[(m_2+M_{\star,2})/m_2]^{\,1-t/(10\,t_{\rm dyn})}$, with the
+exponent clipped to $[0,1]$, so the secondary's galaxy is stripped over ten
+dynamical times. The density is evaluated at $\max(a,\,10\,r_{\rm infl})$ and
+$\mathcal{A}\ge1$ is the Begelman, Blandford \& Rees (1980) attenuation. It leaves
+$e$ unchanged and is switched off at $a\le1\,\mathrm{pc}$ in \texttt{cEvolution}.
+
+\paragraph{Stellar scattering} (\texttt{Sesana\_Scattering}). The Quinlan (1996)
+form with the Sesana, Haardt \& Madau (2006) coefficients,
+\begin{equation}
+  \dot a=-\frac{G\rho\,H}{\sigma}\,a^2\,e^{-a/r_{\rm infl}},\qquad
+  \dot e=\frac{G\rho\,H\,K}{\sigma}\,a,
+\end{equation}
+where $H(q,a/a_h)$ and $K(q,a/a_h,e)$ are fits to scattering experiments and
+$a_h=Gm_2/4\sigma^2$. The density $\rho$ and $r_{\rm infl}$ are those of a Dehnen
+$\gamma=1$ profile of mass $M_{\rm bulge}$, evaluated at the influence radius of
+$M=m_1+m_2$. The profile's scale radius comes from the Dabringhausen et al.\ (2008)
+size--mass relation.
+
+\paragraph{Circumbinary disc} (\texttt{CBD\_Torques}). The Siwek et al.\ (2023)
+torques,
+\begin{equation}
+  \dot a=a\,\frac{\dot M}{M}\,\mathcal{F}_a(q,e),\qquad
+  \dot e=\frac{\dot M}{M}\,\mathcal{F}_e(q,e),
+\end{equation}
+from a table over $q\in[0.1,1]$ and $e\in[0,0.8]$. The stored runs take $\dot M$
+from the Siwek et al.\ (2022) accretion model at $f_{\rm Edd}=0.1$, which is
+non-zero only below $1\,\mathrm{pc}$, and allow the disc to widen the binary.
+
+\begin{table}[ht]
+\centering
+\small
+\begin{tabular}{@{}p{5.3cm} p{2.2cm} p{7.2cm}@{}}
+\hline
+Merger-file field & Quantity & Used for \\
+\hline
+\texttt{SubhaloMassInRadType} (star, descendant) & $M_{\rm bulge}$ & scattering: $\rho$, $r_{\rm infl}$ \\
+\texttt{SubhaloVelDisp} (descendant) & $\sigma$ & scattering: rate prefactor, $a_h$ \\
+\texttt{SubhaloMassType} (star, descendant) & $M_\star$ & friction: attenuation $\mathcal{A}$ \\
+\texttt{SubhaloMassType} (dark matter, descendant) & $M_{\rm halo}$ & friction: $\rho_{\rm NFW}$, $v_{\rm circ}$, $t_{\rm dyn}$ \\
+\texttt{SubhaloMassType} (star, secondary's progenitor) & $M_{\star,2}$ & friction: $M_{\rm eff}$, density floor \\
+\texttt{SubhaloHalfmassRadType} (star, progenitors) & $a_0$ & initial separation \\
+\texttt{SubhaloMassInRadType} (star, progenitors) & \texttt{pop.mbulge} & not used in hardening; zero values make \texttt{Pop\_cosmosim} refuse the file \\
+\hline
+\end{tabular}
+\caption{How the merger file's host fields enter the evolution. The first five
+rows are the measured host properties that \texttt{Pop\_cosmosim} passes to the
+hardening models, each held fixed at its value in the merger file for the whole
+evolution. If a population does not carry them, the models fall back to the
+$M$--$M_{\rm bulge}$, $M$--$\sigma$ and stellar-mass--halo-mass relations.}
+\label{tab:host-properties}
+\end{table}
+
+\paragraph{Status of the stored runs.} The current holodeck fork passes the measured
+host properties to the hardening models, but the stored
+\texttt{evolution\_bh-mergers\_*\_cbd\_fedd0.1.pkl} runs (7 October 2026) predate
+that code and used the scaling relations, as does the single-binary prototype. The
+difference is large: for the SM5\_TNG descendant hosts, the median logarithmic
+ratio of measured to relation-based values is $-0.15$\,dex for $\sigma$,
+$-1.2$\,dex for $M_{\rm bulge}$, $-1.3$\,dex for $M_\star$ and $-1.1$\,dex for
+$M_{\rm halo}$. Re-running with measured hosts is expected to change the stored
+evolution times.
+
+\subsection{Possible improvements}
+
+\begin{enumerate}[nosep]
+  \item \textbf{Re-run with measured hosts.} This is available now and replaces
+        scaling relations that differ from the measured hosts by more than a dex.
+  \item \textbf{Measure the quantities the models assume.}
+        \texttt{SubhaloMassInRadType} is not a bulge mass: it holds $73\%$ of the
+        total stellar mass in the median, which is consistent with a radius of
+        twice the stellar half-mass radius. \texttt{SubhaloVelDisp} is, in the
+        Illustris/TNG definition, a dispersion over all member particles, not a
+        central stellar dispersion. Both can be measured from the star particles
+        around the BH at the snapshots, where the resolution allows it.
+  \item \textbf{Use the measured stellar size.} The Dehnen scale radius comes from
+        a size--mass relation, while \texttt{SubhaloHalfmassRadType} of the
+        descendant is already in the merger file.
+  \item \textbf{Let the host evolve.} Host properties are frozen at the merger
+        although the evolution can last Gyr. The descendant can be followed through
+        the SubLink tree, and the bulge and halo mass interpolated in time.
+  \item \textbf{Model the loss cone.} The scattering rate is fixed by the density
+        at the influence radius, with no depletion of the loss cone or core
+        scouring. A depletion or refilling factor would allow stalling.
+  \item \textbf{Add gas dynamical friction.} Friction uses only the NFW halo, which
+        may matter for gas-rich, high-redshift hosts. The same $\rho$ and $c_s$
+        samples used for $B(t)$ could supply a gaseous friction term.
+  \item \textbf{Extend the disc model.} The $1\,\mathrm{pc}$ boundary could become
+        a self-gravity radius from a disc model, and the torque could turn off when
+        the binary decouples from the disc during the GW inspiral. The table stops
+        at $q=0.1$, while $30$--$53\%$ of the binaries start below it, depending
+        on the run. The torques come from simulations of one disc model, and the
+        sign of $\dot a$ can depend on disc thickness and viscosity.
+  \item \textbf{Treat repeated mergers.} Binaries evolve independently, but only
+        $33$--$47\%$ of them finish before the remnant's next numerical merger in
+        the stored runs. Triple interactions could use the chain information
+        already in the merger file.
+  \item \textbf{Improve the initial conditions.} $e_0=0.01$ for every binary and
+        $a_0$ is a galaxy size. Both could be estimated from the host orbits.
+  \item \textbf{Check two apparent code problems.} In
+        \texttt{Sesana\_Scattering} the factor $e^{-a/r_{\rm infl}}$ multiplies
+        $\dot a$ but not $\dot e$. In \texttt{\_attenuation\_BBR1980} the
+        loss-cone turn-off is applied a second time to \texttt{atten\_hard} and
+        never to \texttt{atten\_lc}, which looks like a typo.
+\end{enumerate}

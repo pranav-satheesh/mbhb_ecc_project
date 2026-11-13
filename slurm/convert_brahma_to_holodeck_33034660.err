@@ -1,4 +1,0 @@
-Traceback (most recent call last):
-  File "/home/pranavsatheesh/mbhb_evolution/mbhb_ecc_project/py_files/convert_brahma_to_holodeck_format.py", line 6, in <module>
-    from cosmo_sim_tools import brahma as il_brahma
-ModuleNotFoundError: No module named 'cosmo_sim_tools'

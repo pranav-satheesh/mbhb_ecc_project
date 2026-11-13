@@ -1,0 +1,1107 @@
+#!/usr/bin/env python
+"""
+bh_merger_file_from_brahma.py
+=============================
+
+Build a BH-merger file for a BRAHMA run that carries the *same* subhalo
+information as the `galaxy-mergers_brahma_<run>_holodeck.hdf5` files, so it can
+be dropped straight into `holodeck.discrete.population.Pop_cosmosim`.
+
+Where the galaxy-merger file starts from SubLink galaxy mergers and then asks
+"which BHs are in these subhalos", this script goes the other way: it starts
+from the BH merger events the simulation actually recorded, and asks "which
+subhalo did each BH live in just before it merged".
+
+Linking chain
+-------------
+    blackhole_mergers.hdf5           BH_ID1, BH_ID2, BH_Mass1, BH_Mass2, ScaleFactor
+              |
+              |  bracket a_merge between snapshots -> (snap_pre, snap_post)
+              v
+    bhdata_with_subhalos/snapshot_<snap>.npy    BH ParticleID -> Subfind subhalo index
+              |                                 (col 0 = BH ID, col 2 = SubfindID)
+              v
+    groups_<snap>_postprocessed/                subhalo catalog fields
+              |
+              v
+    <run>_bh-mergers_holodeck.hdf5   time, SubhaloBHMass, SubhaloHalfmassRadType,
+                                     SubhaloMassInRadType, SubhaloMassType, SubhaloVelDisp
+
+Component axis convention (identical to the galaxy-merger files):
+    index 0 = "first progenitor"
+    index 1 = "next progenitor"
+    index 2 = "descendant"
+
+By DEFAULT those three columns are filled by tracing the subhalo merger tree,
+anchored on the descendant:
+    index 2 = descendant subhalo of the BH left standing at the end of the merger
+              chain, at snap_post -- shared by every merger in that chain, since
+              they all happen in the same galaxy between the same two snapshots
+    index 0 = FirstProgenitor of that descendant, from the SubLink tree
+    index 1 = NextProgenitor  of that descendant, from the SubLink tree
+              (absent when no galaxy merger accompanied the BH merger)
+
+This is the default because asking the BH particles for every host fails in two
+structural ways: the remnant BH_ID1 is often swallowed AGAIN before snap_post
+(a "chain merger"), and a progenitor BH is often seeded BETWEEN snap_pre and the
+merger, so it has no host there.  Tracing the tree takes descendant resolution
+from ~85% to ~99.9% on SM5_TNG, and labels multi-BH chains (chain_size > 1) as
+triple-interaction candidates.
+
+Pass --bh-particle-hosts for the old behaviour, where every host is looked up
+from the BH particles directly:
+    index 0 = host subhalo of BH_ID1 at snap_pre
+    index 1 = host subhalo of BH_ID2 at snap_pre
+    index 2 = host subhalo of BH_ID1 at snap_post
+
+Two deliberate improvements over the galaxy-merger file:
+  * `time[:, 2]` is the *actual* BH merger scale factor, not the descendant
+    snapshot's scale factor. holodeck reads this as `scafa`.
+  * `SubhaloBHMass[:, :2]` are the *actual* merging BH masses from the merger
+    file, not the aggregate BH mass of the host subhalo. holodeck reads these
+    directly as the binary component masses.
+
+Seeding artefacts (Kelley+2017 sec 2.1)
+---------------------------------------
+BRAHMA seeds a BH of `SeedBlackHoleMass` in every FoF group above
+`MinFoFMassForNewSeed`.  For SM5_TNG that is 1.48e5 Msun in groups above 7.4e10
+Msun -- essentially the Illustris values Kelley, Blecha & Hernquist used.  Many of
+those seeds land in transient or low-mass satellite subhalos and merge before
+accreting anything, which produces "mergers" that are artefacts of the seeding
+prescription.  On SM5_TNG, 26% of all mergers have BOTH BHs still at exactly
+M_seed, and 20% of the catalog sits at q = 1.000 for that reason alone.
+
+Two flags are always written so the population can be cut post-hoc:
+    seed_seed     1 = both BHs still at the seeding mass
+    same_subhalo  1 = no subhalo merger accompanied the BH merger
+
+Recommended selection (measured in notebooks/chain_mergers_and_unresolved_hosts.ipynb,
+section 9): drop both.  That keeps 59% of the catalog, takes q = 1 from 20% to 1%,
+and -- because it is not a mass cut -- keeps 2082 mergers above z = 10, versus 1671
+for the old host-resolution requirement and 5 for Kelley's symmetric M > 1e6 Msun cut.
+
+Usage
+-----
+    python bh_merger_file_from_brahma.py <basePath> <savePath> [options]
+
+    python bh_merger_file_from_brahma.py \
+        /orange/lblecha/aklantbhowmick/GAS_BASED_SEED_MODEL_UNIFORM_RUNS/L12p5n512/AREPO/SM5_TNG/ \
+        /home/pranavsatheesh/mbhb_evolution/mbhb_ecc_project/Data/ \
+        --drop-seed-seed --drop-same-subhalo
+"""
+
+import argparse
+import datetime
+import glob
+import os
+import re
+import sys
+from collections import defaultdict
+
+import h5py
+import numpy as np
+
+# CGS constants (same values as holodeck.constants / astro_constants)
+MSUN = 1.988409870698051e33   # [g]
+KPC = 3.085677581491367e21    # [cm]
+KMS = 1.0e5                   # [cm/s]
+YR = 3.15576e7                # [s]
+
+PART_NAMES = ['gas', 'dm', 'star', 'bh']
+PART_TYPES = np.array([0, 1, 4, 5])
+ST_IDX = 4   # stellar particle type
+BH_IDX = 5   # BH particle type
+
+SUBHALO_FIELDS = [
+    'SubhaloBHMass',
+    'SubhaloBHMdot',
+    'SubhaloHalfmassRadType',
+    'SubhaloMassInRadType',
+    'SubhaloMassType',
+    'SubhaloVelDisp',
+    'SubhaloLenType',
+    'SubhaloMass',
+]
+
+# Per-BH-particle fields read from snapdir_<snap>/ PartType5 (opt-in; ~2 min for
+# 33 snapshots because the snapshot chunks are large, though only PartType5 is read).
+BH_PART_FIELDS = ['BH_Mdot', 'BH_MdotBondi', 'BH_MdotEddington',
+                  'BH_Mass', 'BH_Density', 'BH_Progs', 'Time_Of_Seeding']
+
+# AREPO mass/time code units: 1e10 Msun/h and 0.978 Gyr/h -> the h cancels in Mdot
+MDOT_TO_MSUN_PER_YR = 1.0e10 / 0.978e9   # = 10.2249
+
+
+# ---------------------------------------------------------------------------
+# Readers.  These talk to the BRAHMA output directly (h5py / np.load) so the
+# script has no dependency on arepo_package / BRAHMA_python / cosmo_sim_tools.
+# ---------------------------------------------------------------------------
+
+def _gc_chunks(basePath, snap):
+    """Sorted list of postprocessed group-catalog chunk files for one snapshot."""
+    patt = os.path.join(basePath, f'groups_{snap:03d}_postprocessed', '*.hdf5')
+    files = glob.glob(patt)
+    if not files:
+        raise FileNotFoundError(f"no postprocessed group catalog matching {patt}")
+    return sorted(files, key=lambda f: int(f.split('.')[-2]))
+
+
+def snapshot_table(basePath):
+    """Return (snaps, redshifts, scale_factors) for every snapshot in the run."""
+    dirs = glob.glob(os.path.join(basePath, 'groups_*_postprocessed'))
+    snaps = sorted(int(re.search(r'groups_(\d+)_postprocessed', d).group(1)) for d in dirs)
+    redz = np.empty(len(snaps))
+    for i, s in enumerate(snaps):
+        with h5py.File(_gc_chunks(basePath, s)[0], 'r') as f:
+            redz[i] = f['Header'].attrs['Redshift']
+    snaps = np.array(snaps, dtype=np.int64)
+    # BRAHMA writes z=0 as ~2.2e-16; clean it up so a=1 exactly
+    redz[np.abs(redz) < 1e-12] = 0.0
+    return snaps, redz, 1.0 / (1.0 + redz)
+
+
+def load_header(basePath, snap):
+    with h5py.File(_gc_chunks(basePath, snap)[0], 'r') as f:
+        return dict(f['Header'].attrs)
+
+
+def seed_mass_code(basePath, default=1e-5):
+    """`SeedBlackHoleMass` in code units (1e10 Msun/h), from `parameters-usedvalues`.
+
+    Every BH that has never accreted sits at exactly this mass, which is what makes
+    the Kelley+2017 (sec 2.1) "spurious seed merger" population identifiable: a BH
+    seeded in a transient or low-mass FoF over-density often merges before it can
+    grow, so both components are still at M_seed and the pair has q = 1 by
+    construction.  See notebook section 8.
+    """
+    fn = os.path.join(basePath, 'parameters-usedvalues')
+    if os.path.exists(fn):
+        with open(fn) as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) >= 2 and parts[0] == 'SeedBlackHoleMass':
+                    return float(parts[1])
+    print(f"  WARNING: no SeedBlackHoleMass in {fn}; assuming {default:g} code units")
+    return default
+
+
+def load_subhalos(basePath, snap, fields=SUBHALO_FIELDS):
+    """Concatenate the requested Subhalo fields across all catalog chunks."""
+    out = {k: [] for k in fields}
+    for fn in _gc_chunks(basePath, snap):
+        with h5py.File(fn, 'r') as f:
+            if 'Subhalo' not in f or f['Header'].attrs['Nsubgroups_ThisFile'] == 0:
+                continue
+            for k in fields:
+                out[k].append(f['Subhalo'][k][:])
+    return {k: (np.concatenate(v) if v else np.empty(0)) for k, v in out.items()}
+
+
+def load_bh_mergers(basePath):
+    """
+    Load the BH merger catalog.
+
+    Prefers the consolidated `blackhole_mergers.hdf5`; falls back to parsing the
+    raw `blackhole_mergers/blackhole_mergers_*.txt` files (some runs only have
+    those).  Columns of the txt files are
+        FileID  ScaleFactor  BH_ID1  BH_Mass1  BH_ID2  BH_Mass2  Hsml1  Hsml2
+    """
+    h5file = os.path.join(basePath, 'blackhole_mergers.hdf5')
+    files = sorted(glob.glob(os.path.join(basePath, 'blackhole_mergers', 'blackhole_mergers_*.txt')),
+                   key=lambda f: int(re.search(r'_(\d+)\.txt$', f).group(1)))
+
+    # The consolidated HDF5 can be STALE relative to the raw txt output (this is
+    # the case for SM5_DFD_3_TNG, where the HDF5 stops at z~2 while the txt files
+    # run to z~0).  Count the txt rows first and prefer whichever is complete.
+    n_txt = 0
+    for fn in files:
+        if os.path.getsize(fn) > 0:
+            with open(fn) as fh:
+                n_txt += sum(1 for _ in fh)
+
+    use_h5 = os.path.exists(h5file)
+    if use_h5 and n_txt:
+        with h5py.File(h5file, 'r') as f:
+            n_h5 = f['ScaleFactor'].shape[0]
+        if n_txt > n_h5:
+            print(f"  WARNING: blackhole_mergers.hdf5 has {n_h5} rows but the raw "
+                  f"blackhole_mergers/*.txt have {n_txt}.\n"
+                  f"           The HDF5 is stale -- using the txt files instead.")
+            use_h5 = False
+
+    if use_h5:
+        with h5py.File(h5file, 'r') as f:
+            d = {k: f[k][:] for k in f.keys()}
+        print(f"  loaded {len(d['ScaleFactor'])} BH mergers from blackhole_mergers.hdf5")
+    else:
+        if not files:
+            raise FileNotFoundError(f"no BH merger data found under {basePath}")
+        raw = np.concatenate([np.loadtxt(fn, ndmin=2) for fn in files if os.path.getsize(fn) > 0])
+        d = dict(FileID=raw[:, 0].astype(np.int64),
+                 ScaleFactor=raw[:, 1],
+                 BH_ID1=raw[:, 2].astype(np.int64), BH_Mass1=raw[:, 3],
+                 BH_ID2=raw[:, 4].astype(np.int64), BH_Mass2=raw[:, 5],
+                 BH_Hsml1=raw[:, 6], BH_Hsml2=raw[:, 7])
+        print(f"  loaded {len(d['ScaleFactor'])} BH mergers from {len(files)} blackhole_mergers_*.txt files")
+
+    order = np.argsort(d['ScaleFactor'], kind='stable')
+    return {k: v[order] for k, v in d.items()}
+
+
+def load_bh_subhalo_map(basePath, snap, validate_against=None):
+    """
+    BH ParticleID -> Subfind subhalo index at one snapshot.
+
+    Reads `bhdata_with_subhalos/snapshot_<snap>.npy`, an object array whose
+    column 0 is the BH ParticleID and column 2 the Subfind subhalo index.
+    The IDs are stored as float64, which is exact for BRAHMA's ~1e11 BH IDs
+    (well inside the 2**53 exactly-representable range).
+    """
+    fn = os.path.join(basePath, 'bhdata_with_subhalos', f'snapshot_{snap}.npy')
+    if not os.path.exists(fn):
+        return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
+    d = np.load(fn, allow_pickle=True)
+    ids = np.asarray(d[0], dtype=np.float64).astype(np.int64)
+    sub = np.asarray(d[2], dtype=np.float64).astype(np.int64)
+
+    if validate_against is not None and len(ids):
+        # the BH-per-subhalo counts must reproduce SubhaloLenType[:, 5]
+        nsub = validate_against.shape[0]
+        cnt = np.bincount(sub[sub >= 0], minlength=nsub)[:nsub]
+        if not np.array_equal(cnt, validate_against[:, BH_IDX]):
+            bad = int((cnt != validate_against[:, BH_IDX]).sum())
+            print(f"    WARNING snap {snap}: BH->subhalo map disagrees with "
+                  f"SubhaloLenType[:,5] for {bad} subhalos")
+    return ids, sub
+
+
+def load_bh_particles(basePath, snap, fields=BH_PART_FIELDS):
+    """Per-BH snapshot quantities from snapdir_<snap>/ PartType5, keyed by ParticleID.
+
+    Note this is a *superset* of `bhdata_with_subhalos`: it also contains the
+    handful of BHs per snapshot that Subfind did not assign to any subhalo.
+    """
+    ids, out = [], {k: [] for k in fields}
+    patt = os.path.join(basePath, f'snapdir_{snap:03d}', f'snap_{snap:03d}.*.hdf5')
+    for fn in sorted(glob.glob(patt), key=lambda f: int(f.split('.')[-2])):
+        with h5py.File(fn, 'r') as f:
+            if 'PartType5' not in f:
+                continue
+            ids.append(f['PartType5']['ParticleIDs'][:].astype(np.int64))
+            for k in fields:
+                out[k].append(f['PartType5'][k][:])
+    if not ids:
+        return np.empty(0, dtype=np.int64), {k: np.empty(0) for k in fields}
+    return np.concatenate(ids), {k: np.concatenate(v) for k, v in out.items()}
+
+
+def gather_bh_separation(basePath, snap_comp, bh_ids, boxsize, a_comp, hubble):
+    """Physical BH-BH separation of the two progenitors at snap_pre [cm].
+
+    Read from PartType5/Coordinates, with periodic wrapping.  NaN where either
+    BH is absent from that snapshot.
+    """
+    N = snap_comp.shape[0]
+    sep = np.full(N, np.nan)
+    for snap in np.unique(snap_comp[snap_comp >= 0][:]):
+        ids, pos = [], []
+        patt = os.path.join(basePath, f'snapdir_{snap:03d}', f'snap_{snap:03d}.*.hdf5')
+        for fn in sorted(glob.glob(patt), key=lambda f: int(f.split('.')[-2])):
+            with h5py.File(fn, 'r') as f:
+                if 'PartType5' not in f:
+                    continue
+                ids.append(f['PartType5']['ParticleIDs'][:].astype(np.int64))
+                pos.append(f['PartType5']['Coordinates'][:])
+        if not ids:
+            continue
+        ids, pos = np.concatenate(ids), np.concatenate(pos)
+        order = np.argsort(ids)
+        ids_s = ids[order]
+
+        sel = np.where(snap_comp[:, 0] == snap)[0]   # both progenitors live at snap_pre
+        if sel.size == 0:
+            continue
+        p = np.clip(np.searchsorted(ids_s, bh_ids[sel, 0]), 0, len(ids_s) - 1)
+        q = np.clip(np.searchsorted(ids_s, bh_ids[sel, 1]), 0, len(ids_s) - 1)
+        hit = (ids_s[p] == bh_ids[sel, 0]) & (ids_s[q] == bh_ids[sel, 1])
+        d = pos[order[p[hit]]] - pos[order[q[hit]]]
+        d -= boxsize * np.round(d / boxsize)          # periodic box
+        # ckpc/h -> physical cm
+        sep[sel[hit]] = np.linalg.norm(d, axis=1) * (a_comp[sel[hit], 0] / hubble) * KPC
+    return sep
+
+
+def gather_bh_particle_properties(basePath, snap_comp, bh_ids, fields=BH_PART_FIELDS):
+    """Per-BH snapshot fields for each (component, merger) entry -> (N, 3) arrays.
+
+    `bh_ids` is (N, 3): the BH ParticleID relevant to each component, i.e.
+    (BH_ID1, BH_ID2, BH_ID1) since BH_ID1 is the surviving remnant particle.
+    Entries with no match (BH not yet seeded, or absent from the snapshot) stay NaN.
+    """
+    N = snap_comp.shape[0]
+    out = {k: np.full((N, 3), np.nan) for k in fields}
+    for snap in np.unique(snap_comp[snap_comp >= 0]):
+        ids, vals = load_bh_particles(basePath, int(snap), fields)
+        if len(ids) == 0:
+            continue
+        order = np.argsort(ids)
+        ids_s = ids[order]
+        for c in range(3):
+            sel = np.where(snap_comp[:, c] == snap)[0]
+            if sel.size == 0:
+                continue
+            want = bh_ids[sel, c]
+            pos = np.searchsorted(ids_s, want)
+            pos_c = np.clip(pos, 0, len(ids_s) - 1)
+            hit = ids_s[pos_c] == want
+            src = order[pos_c[hit]]
+            for k in fields:
+                out[k][sel[hit], c] = vals[k][src]
+        print(f"    read PartType5 for snapshot {int(snap):03d}")
+    return out
+
+
+def load_remnant_fallback(basePath):
+    """`remnant_SubhaloID` from merger_statistics_subhalo_remnants.npy, or None.
+
+    That file is row-aligned with the *unsorted* blackhole_mergers.hdf5, so it is
+    keyed here on (BH_ID1, BH_ID2) rather than on row order.
+    """
+    fn = os.path.join(basePath, 'merger_statistics_subhalo_remnants.npy')
+    if not os.path.exists(fn):
+        return None
+    ms = np.load(fn, allow_pickle=True)[0]
+    return {(int(a), int(b)): int(c) for a, b, c
+            in zip(ms['BH_ID1'], ms['BH_ID2'], ms['remnant_SubhaloID'])}
+
+
+# ---------------------------------------------------------------------------
+# Core: attach subhalos to BH mergers
+# ---------------------------------------------------------------------------
+
+def assign_subhalos(basePath, mrg, snaps, a_snap, max_snap_lag=0, validate=True):
+    """
+    For every BH merger find (snap, subfindID) of the two progenitor hosts and
+    of the remnant host.
+
+    Returns
+    -------
+    snap_comp : (N, 3) int64   snapshot of each component, -1 where unresolved
+    shid_comp : (N, 3) int64   Subfind subhalo index, -1 where unresolved
+    """
+    a_mrg = mrg['ScaleFactor']
+    id1, id2 = mrg['BH_ID1'], mrg['BH_ID2']
+    N = len(a_mrg)
+
+    # snap_pre  = last snapshot strictly before the merger
+    # snap_post = first snapshot at or after the merger
+    i_pre = np.searchsorted(a_snap, a_mrg, side='left') - 1
+    i_post = i_pre + 1
+    valid_bracket = (i_pre >= 0) & (i_post < len(snaps))
+    if (~valid_bracket).any():
+        print(f"  {np.sum(~valid_bracket)} mergers fall outside the snapshot range "
+              f"(before snap {snaps[0]} or after snap {snaps[-1]}) -- these are dropped")
+
+    # per-snapshot BH ID -> subhalo lookup, built once
+    print("  building BH -> subhalo lookup tables ...")
+    lut = {}
+    for k, s in enumerate(snaps):
+        lentype = None
+        if validate:
+            lentype = load_subhalos(basePath, s, ['SubhaloLenType'])['SubhaloLenType']
+        ids, sub = load_bh_subhalo_map(basePath, s, validate_against=lentype)
+        lut[k] = dict(zip(ids.tolist(), sub.tolist()))
+    print(f"  ... done ({sum(len(v) for v in lut.values())} BH entries over {len(snaps)} snapshots)")
+
+    def lookup_back(bh_id, k0):
+        """Host subhalo of `bh_id`, searching snapshot k0 then back up to max_snap_lag."""
+        for k in range(k0, max(k0 - max_snap_lag, 0) - 1, -1):
+            if k < 0:
+                break
+            v = lut[k].get(bh_id)
+            if v is not None and v >= 0:
+                return k, v
+        return -1, -1
+
+    snap_comp = np.full((N, 3), -1, dtype=np.int64)
+    shid_comp = np.full((N, 3), -1, dtype=np.int64)
+
+    remnant_fallback = load_remnant_fallback(basePath)
+    n_fallback = 0
+
+    for n in range(N):
+        if not valid_bracket[n]:
+            continue
+        kpre, kpost = int(i_pre[n]), int(i_post[n])
+
+        k, v = lookup_back(int(id1[n]), kpre)
+        snap_comp[n, 0], shid_comp[n, 0] = (snaps[k], v) if k >= 0 else (-1, -1)
+
+        k, v = lookup_back(int(id2[n]), kpre)
+        snap_comp[n, 1], shid_comp[n, 1] = (snaps[k], v) if k >= 0 else (-1, -1)
+
+        # remnant: BH_ID1 is the surviving particle in AREPO, so look it up after
+        v = lut[kpost].get(int(id1[n]), -1)
+        if v < 0 and remnant_fallback is not None:
+            v = remnant_fallback.get((int(id1[n]), int(id2[n])), -1)
+            if v >= 0:
+                n_fallback += 1
+        snap_comp[n, 2], shid_comp[n, 2] = (snaps[kpost], v) if v >= 0 else (-1, -1)
+
+    if n_fallback:
+        print(f"  {n_fallback} remnant hosts recovered from merger_statistics_subhalo_remnants.npy")
+    return snap_comp, shid_comp
+
+
+# ---------------------------------------------------------------------------
+# Chain-aware hosts: descendant subhalo + SubLink-tree progenitors
+#
+# `assign_subhalos` above asks the BH particles for every host, which fails in two
+# structurally different ways (see notebooks/chain_mergers_and_unresolved_hosts.ipynb):
+#
+#   * the remnant BH_ID1 is often swallowed AGAIN before snap_post is written
+#     (a "chain merger"), so its particle no longer exists there -- 14.7% of
+#     mergers in SM5_TNG.  merger_statistics_subhalo_remnants.npy does NOT rescue
+#     these: it stores -1 for exactly the same rows.
+#   * a progenitor BH is often seeded BETWEEN snap_pre and the merger, so it has
+#     no host at snap_pre because it did not exist yet -- 26% of mergers.
+#
+# The functions below take the other route: resolve the descendant by following
+# the chain to whichever BH is still alive at snap_post, treat that subhalo as the
+# host of every merger in the chain, and take the progenitor galaxies from the
+# SubLink tree rather than from BH particles.
+# ---------------------------------------------------------------------------
+
+def find_bh_merger_chains(mrg, i_post, valid=None):
+    """
+    Group BH mergers that share a BH particle inside one inter-snapshot gap.
+
+    A "chain" is a run of merger events linked by a shared BH, all happening
+    between the same pair of snapshots -- e.g. A eats B, then C eats A, before
+    the next snapshot is written.  A chain of `n` mergers involves `n + 1` BHs
+    that all end up as a single BH, so `chain_size >= 2` marks a multi-BH
+    (triple or higher) interaction candidate.
+
+    Parameters
+    ----------
+    mrg     : dict with 'BH_ID1', 'BH_ID2', 'ScaleFactor' (from `load_bh_mergers`)
+    i_post  : (N,) int, index into the snapshot table of each merger's snap_post
+    valid   : (N,) bool, mergers to consider (default: all)
+
+    Returns
+    -------
+    dict of (N,) arrays:
+        chain_id    id of the chain each merger belongs to (-1 where skipped)
+        chain_size  number of merger events in that chain (BHs involved = size + 1)
+        chain_rank  0-based position of this merger in its chain, in time order
+        final_bh    ParticleID of the BH left standing at the end of the chain
+        is_multiple True where chain_size > 1  (triple-interaction candidates)
+    """
+    id1, id2 = mrg['BH_ID1'], mrg['BH_ID2']
+    a_mrg = mrg['ScaleFactor']
+    N = len(id1)
+    if valid is None:
+        valid = np.ones(N, dtype=bool)
+
+    # Who swallowed whom, per snapshot gap.  BH_ID2 is destroyed by the merger so
+    # it can never be swallowed twice -- that makes this a well-defined map.
+    eaten_by = defaultdict(dict)                   # gap -> {swallowed BH: survivor BH}
+    for n in range(N):
+        if valid[n]:
+            eaten_by[int(i_post[n])][int(id2[n])] = int(id1[n])
+
+    def follow_chain(gap, bh):
+        """Hop forward along `eaten_by` until we reach the BH nobody swallows."""
+        seen = set()                               # guard against a pathological loop
+        while bh in eaten_by[gap] and bh not in seen:
+            seen.add(bh)
+            bh = eaten_by[gap][bh]
+        return bh
+
+    # The BH left standing identifies the chain: two mergers are in the same chain
+    # exactly when they end on the same BH within the same gap.
+    final_bh = np.full(N, -1, dtype=np.int64)
+    for n in range(N):
+        if valid[n]:
+            final_bh[n] = follow_chain(int(i_post[n]), int(id1[n]))
+
+    rows = defaultdict(list)
+    for n in range(N):
+        if valid[n]:
+            rows[(int(i_post[n]), int(final_bh[n]))].append(n)
+
+    chain_id   = np.full(N, -1, dtype=np.int64)
+    chain_size = np.zeros(N, dtype=np.int64)
+    chain_rank = np.full(N, -1, dtype=np.int64)
+
+    # number the chains in order of first appearance, for stable output
+    for cid, (_, ns) in enumerate(sorted(rows.items(), key=lambda kv: min(kv[1]))):
+        ns = np.asarray(sorted(ns, key=lambda n: a_mrg[n]))      # time order
+        chain_id[ns]   = cid
+        chain_size[ns] = len(ns)
+        chain_rank[ns] = np.arange(len(ns))
+
+    return dict(chain_id=chain_id, chain_size=chain_size, chain_rank=chain_rank,
+                final_bh=final_bh, is_multiple=chain_size > 1)
+
+
+def chain_members(chains, cid):
+    """Row indices of every merger in chain `cid`, in time order."""
+    rows = np.where(chains['chain_id'] == cid)[0]
+    return rows[np.argsort(chains['chain_rank'][rows])]
+
+
+def assign_descendant_subhalo(basePath, mrg, snaps, a_snap, validate=True):
+    """
+    Post-merger host subhalo for every BH merger, following chain mergers.
+
+    The remnant is looked up at `snap_post` using the BH that survives to the
+    *end of the chain*, not the nominal `BH_ID1` of that one merger -- `BH_ID1` is
+    frequently swallowed again before `snap_post` is written, in which case its
+    particle no longer exists.  Every merger in a chain therefore shares the same
+    descendant subhalo: the subhalo the whole multi-BH interaction takes place in.
+
+    Returns
+    -------
+    snap_desc : (N,) int64  snapshot number of the descendant, -1 if unresolved
+    shid_desc : (N,) int64  descendant Subfind subhalo index, -1 if unresolved
+    chains    : dict        output of `find_bh_merger_chains`
+    """
+    a_mrg = mrg['ScaleFactor']
+    N = len(a_mrg)
+
+    i_pre  = np.searchsorted(a_snap, a_mrg, side='left') - 1
+    i_post = i_pre + 1
+    valid  = (i_pre >= 0) & (i_post < len(snaps))
+    if (~valid).any():
+        print(f"  {np.sum(~valid)} mergers fall outside the snapshot range -- dropped")
+
+    chains   = find_bh_merger_chains(mrg, i_post, valid=valid)
+    final_bh = chains['final_bh']
+
+    print("  building BH -> subhalo lookup tables ...")
+    lut = {}
+    for k, s in enumerate(snaps):
+        lentype = None
+        if validate:
+            lentype = load_subhalos(basePath, s, ['SubhaloLenType'])['SubhaloLenType']
+        ids, sub = load_bh_subhalo_map(basePath, s, validate_against=lentype)
+        lut[k] = dict(zip(ids.tolist(), sub.tolist()))
+
+    snap_desc = np.full(N, -1, dtype=np.int64)
+    shid_desc = np.full(N, -1, dtype=np.int64)
+    n_chain_rescue = 0
+    for n in range(N):
+        if not valid[n] or final_bh[n] < 0:
+            continue
+        kpost = int(i_post[n])
+        v = lut[kpost].get(int(final_bh[n]), -1)
+        if v < 0:
+            continue
+        snap_desc[n], shid_desc[n] = snaps[kpost], v
+        if final_bh[n] != mrg['BH_ID1'][n]:
+            n_chain_rescue += 1
+
+    n_ok = int((shid_desc >= 0).sum())
+    print(f"  descendant host resolved for {n_ok} / {N} mergers ({n_ok / N:.1%})")
+    print(f"  {n_chain_rescue} of them required following a chain merger")
+    print(f"  {int(chains['is_multiple'].sum())} mergers sit in multi-BH chains "
+          f"({len(np.unique(chains['chain_id'][chains['is_multiple']]))} chains)")
+    return snap_desc, shid_desc, chains
+
+
+def tree_progenitor_subhalos(basePath, snap_desc, shid_desc):
+    """
+    Walk the SubLink tree back from each descendant subhalo to its progenitors.
+
+    The BH progenitors themselves are often unusable (a BH seeded between snap_pre
+    and the merger has no host at snap_pre), so the progenitor galaxies come from
+    the subhalo merger tree instead: the descendant's FirstProgenitor, and that
+    node's NextProgenitor.
+
+    A missing NextProgenitor is not a failure -- it means the descendant subhalo
+    had only one progenitor, i.e. a BH merger with no accompanying galaxy merger.
+
+    Returns (N, 2) arrays [first progenitor, next progenitor]:
+        snap_prog, shid_prog   -1 where the tree has no such progenitor
+    """
+    fn = os.path.join(basePath, 'postprocessing', 'tree_extended.hdf5')
+    if not os.path.exists(fn):
+        raise FileNotFoundError(f"no SubLink tree at {fn}")
+    with h5py.File(fn, 'r') as f:
+        snap_num = f['SnapNum'][:]
+        subfind = f['SubfindID'][:]
+        first_prog = f['FirstProgenitorID'][:]
+        next_prog = f['NextProgenitorID'][:]
+        subhalo_id = f['SubhaloID'][:]
+    print(f"  SubLink tree: {len(subhalo_id)} nodes")
+
+    # SubLink links nodes by SubhaloID, but we start from (snapshot, SubfindID),
+    # so we need a lookup for each.
+    row_of_subhalo_id = {int(s): i for i, s in enumerate(subhalo_id)}
+    row_of_snap_subfind = {(int(sn), int(sf)): i
+                           for i, (sn, sf) in enumerate(zip(snap_num, subfind))}
+
+    N = len(shid_desc)
+    snap_prog = np.full((N, 2), -1, dtype=np.int64)
+    shid_prog = np.full((N, 2), -1, dtype=np.int64)
+
+    n_not_in_tree = 0
+    for n in range(N):
+        if shid_desc[n] < 0:
+            continue
+        row = row_of_snap_subfind.get((int(snap_desc[n]), int(shid_desc[n])))
+        if row is None:
+            n_not_in_tree += 1
+            continue
+
+        # first progenitor = the main branch the descendant grew out of
+        fp_row = row_of_subhalo_id.get(int(first_prog[row]))
+        if fp_row is None:
+            continue
+        snap_prog[n, 0], shid_prog[n, 0] = snap_num[fp_row], subfind[fp_row]
+
+        # next progenitor = the subhalo that merged into it (absent if none did)
+        np_row = row_of_subhalo_id.get(int(next_prog[fp_row]))
+        if np_row is not None:
+            snap_prog[n, 1], shid_prog[n, 1] = snap_num[np_row], subfind[np_row]
+
+    n_have = max(int((shid_desc >= 0).sum()), 1)
+    n_fp = int((shid_prog[:, 0] >= 0).sum())
+    n_np = int((shid_prog[:, 1] >= 0).sum())
+    print(f"  descendants not in tree : {n_not_in_tree}")
+    print(f"  FirstProgenitor found   : {n_fp} / {n_have} ({n_fp / n_have:.1%})")
+    print(f"  NextProgenitor found    : {n_np} / {n_have} ({n_np / n_have:.1%})"
+          f"   <- these are real subhalo mergers")
+    return snap_prog, shid_prog
+
+
+def assign_subhalos_from_tree(basePath, mrg, snaps, a_snap, validate=True):
+    """
+    Chain-aware replacement for `assign_subhalos`, with the same (N, 3) layout,
+    so everything downstream works untouched:
+
+        index 0 = FirstProgenitor of the descendant subhalo (SubLink tree)
+        index 1 = NextProgenitor  of the descendant subhalo (SubLink tree)
+        index 2 = descendant subhalo of the end-of-chain BH at snap_post
+
+    Returns (snap_comp, shid_comp, chains).
+    """
+    print("  --- chain-aware descendant hosts ---")
+    snap_desc, shid_desc, chains = assign_descendant_subhalo(
+        basePath, mrg, snaps, a_snap, validate=validate)
+
+    print("  --- SubLink-tree progenitor hosts ---")
+    snap_prog, shid_prog = tree_progenitor_subhalos(basePath, snap_desc, shid_desc)
+
+    snap_comp = np.concatenate([snap_prog, snap_desc[:, None]], axis=1)
+    shid_comp = np.concatenate([shid_prog, shid_desc[:, None]], axis=1)
+    return snap_comp, shid_comp, chains
+
+
+def gather_subhalo_properties(basePath, snap_comp, shid_comp, fields=SUBHALO_FIELDS, quiet=False):
+    """Pull the requested subhalo catalog fields for every (component, merger) entry.
+
+    Scalar fields come back as (N, 3); per-particle-type fields as (N, 6, 3).
+    Entries with an unresolved host stay at zero.
+    """
+    N = snap_comp.shape[0]
+    vector = {'SubhaloHalfmassRadType', 'SubhaloMassInRadType',
+              'SubhaloMassType', 'SubhaloLenType'}
+    out = {k: np.zeros((N, 6, 3), dtype=np.int64 if k == 'SubhaloLenType' else float)
+           if k in vector else np.zeros((N, 3)) for k in fields}
+
+    for snap in np.unique(snap_comp[snap_comp >= 0]):
+        cat = load_subhalos(basePath, int(snap), fields)
+        for c in range(3):
+            sel = (snap_comp[:, c] == snap) & (shid_comp[:, c] >= 0)
+            if not sel.any():
+                continue
+            idx = shid_comp[sel, c]
+            for k in fields:
+                if k in vector:
+                    out[k][sel, :, c] = cat[k][idx]
+                else:
+                    out[k][sel, c] = cat[k][idx]
+        if not quiet:
+            print(f"    gathered snapshot {int(snap):03d}")
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Driver
+# ---------------------------------------------------------------------------
+
+def build_bh_merger_file(basePath, savePath, outname=None, max_snap_lag=0,
+                         min_nstar=0, min_ndm=0, min_ngas=0, min_nbh=0,
+                         keep_same_subhalo=True, keep_incomplete=False,
+                         validate=True, with_bh_accretion=False,
+                         illustris_bh_schema=False, use_tree_hosts=True,
+                         drop_seed_seed=False):
+    basePath = os.path.join(basePath, '')
+    simName = os.path.basename(os.path.normpath(basePath))
+    if outname is None:
+        outname = f"bh-mergers_brahma_{simName}_holodeck.hdf5"
+    outpath = os.path.join(savePath, outname)
+
+    print(f"\n=== BH merger file for {simName} ===")
+    snaps, redz, a_snap = snapshot_table(basePath)
+    print(f"  {len(snaps)} snapshots, z = {redz[0]:.2f} -> {redz[-1]:.2f}")
+
+    mrg = load_bh_mergers(basePath)
+    N_raw = len(mrg['ScaleFactor'])
+
+    chains = None
+    if use_tree_hosts:
+        snap_comp, shid_comp, chains = assign_subhalos_from_tree(
+            basePath, mrg, snaps, a_snap, validate=validate)
+    else:
+        snap_comp, shid_comp = assign_subhalos(basePath, mrg, snaps, a_snap,
+                                               max_snap_lag=max_snap_lag, validate=validate)
+
+    # ---- selection -------------------------------------------------------
+    have_prog = (shid_comp[:, 0] >= 0) & (shid_comp[:, 1] >= 0)
+    have_desc = shid_comp[:, 2] >= 0
+    if use_tree_hosts:
+        # progenitors come from the tree, so "no galaxy merger" shows up as a
+        # descendant with no NextProgenitor rather than as two equal subhalo ids
+        same_subhalo = have_desc & (shid_comp[:, 1] < 0)
+    else:
+        same_subhalo = have_prog & (shid_comp[:, 0] == shid_comp[:, 1]) & (snap_comp[:, 0] == snap_comp[:, 1])
+
+    print(f"\n  progenitor hosts resolved for both BHs : {have_prog.sum():6d} / {N_raw}  ({have_prog.mean():.1%})")
+    print(f"  remnant host resolved                  : {have_desc.sum():6d} / {N_raw}  ({have_desc.mean():.1%})")
+    print(f"  both BHs in the SAME subhalo           : {same_subhalo.sum():6d}  "
+          f"(real BH mergers with no accompanying galaxy merger)")
+    if not use_tree_hosts:
+        print(f"  unresolved progenitors are BHs seeded between snap_pre and the merger")
+
+    # Kelley+2017 sec 2.1: BHs seeded in transient / low-mass FoF over-densities often
+    # merge before accreting anything, so both components are still at exactly M_seed.
+    # Those are artefacts of the seeding prescription and they pile up at q = 1.  Always
+    # flag them; drop them only on request (notebook section 8 measures the effect).
+    m_seed = seed_mass_code(basePath)
+    at_seed = np.stack([mrg['BH_Mass1'], mrg['BH_Mass2']], axis=-1) < 1.01 * m_seed
+    seed_seed = at_seed.all(axis=1)
+    print(f"  both BHs still at the seed mass        : {seed_seed.sum():6d}  "
+          f"({seed_seed.mean():.1%}; M_seed = {m_seed:g} code units, "
+          f"spurious seed mergers, Kelley+2017)")
+
+    # The descendant is the subhalo the BH merger actually happens in, so in tree
+    # mode that alone defines the sample; the tree progenitors are extra context
+    # and stay at zero where the tree has none.
+    if keep_incomplete:
+        keep = np.ones(N_raw, dtype=bool)
+    elif use_tree_hosts:
+        keep = have_desc.copy()
+    else:
+        keep = have_prog & have_desc
+    if not keep_same_subhalo:
+        keep &= ~same_subhalo
+    if drop_seed_seed:
+        keep &= ~seed_seed
+        print(f"  after dropping seed-seed pairs         : {keep.sum():6d}")
+
+    if min_ngas or min_ndm or min_nstar or min_nbh:
+        # tree mode cuts on the descendant (where the BHs merge); the old
+        # BH-particle mode cuts on the two progenitor hosts, as it always did
+        comps = [2] if use_tree_hosts else [0, 1]
+        which = 'descendant' if use_tree_hosts else 'progenitor'
+        print(f"  applying particle-number cut on the {which} host ...")
+        lt = gather_subhalo_properties(basePath, snap_comp, shid_comp,
+                                       fields=['SubhaloLenType'], quiet=True)['SubhaloLenType']
+        cut_lt = lt[:, :, comps]
+        cut = ((cut_lt[:, 0, :].min(axis=1) >= min_ngas) &
+               (cut_lt[:, 1, :].min(axis=1) >= min_ndm) &
+               (cut_lt[:, ST_IDX, :].min(axis=1) >= min_nstar) &
+               (cut_lt[:, BH_IDX, :].min(axis=1) >= min_nbh))
+        print(f"  particle-number cut keeps              : {(keep & cut).sum():6d}")
+        keep &= cut
+
+    print(f"\n  --> writing {keep.sum()} mergers\n")
+    if keep.sum() == 0:
+        print("  nothing to write; aborting.")
+        return None
+
+    mrg = {k: v[keep] for k, v in mrg.items()}
+    snap_comp = snap_comp[keep]
+    shid_comp = shid_comp[keep]
+    same_subhalo = same_subhalo[keep]
+    seed_seed = seed_seed[keep]
+    at_seed = at_seed[keep]
+    if chains is not None:
+        chains = {k: v[keep] for k, v in chains.items()}
+
+    print("  gathering subhalo catalog properties:")
+    props = gather_subhalo_properties(basePath, snap_comp, shid_comp)
+
+    # BH ParticleID relevant to each component.  In tree mode the remnant is the
+    # BH left standing at the end of the chain, which is not always BH_ID1.
+    remnant_bh = chains['final_bh'] if chains is not None else mrg['BH_ID1']
+    bh_ids_comp = np.stack([mrg['BH_ID1'], mrg['BH_ID2'], remnant_bh], axis=-1)
+
+    bh_part = None
+    if with_bh_accretion:
+        print("  reading per-BH PartType5 fields from the snapshots:")
+        bh_part = gather_bh_particle_properties(basePath, snap_comp, bh_ids_comp)
+        miss = np.isnan(bh_part['BH_Mdot'][:, :2]).any(axis=1)
+        print(f"    per-BH Mdot recovered for {(~miss).sum()} / {len(miss)} mergers "
+              f"(both progenitors)")
+
+    # ---- units -----------------------------------------------------------
+    hdr = load_header(basePath, int(snaps[-1]))
+    h = float(hdr['HubbleParam'])
+    boxsize_mpc = float(hdr['BoxSize']) / 1000.0 / h
+
+    # scale factor of each component's own snapshot (for comoving -> physical).
+    # Unresolved components get 0, not NaN, so that every quantity derived from
+    # them stays at zero like the subhalo fields do (a tree progenitor can be
+    # missing while the descendant is perfectly well resolved).
+    snap_to_a = {int(s): float(a) for s, a in zip(snaps, a_snap)}
+    a_comp = np.array([[snap_to_a.get(int(s), 0.0) for s in row] for row in snap_comp])
+
+    # `time` is what holodeck reads as `scafa` from column 2; use the true
+    # merger scale factor there rather than the descendant snapshot's.
+    time = a_comp.copy()
+    time[:, 2] = mrg['ScaleFactor']
+
+    # ---- separations ------------------------------------------------------
+    # The BH merger catalog records NO separation at merger; the closest thing
+    # it has is the smoothing length, which is the scale within which AREPO
+    # triggers the (numerical) merger.
+    # Hsml is recorded AT the merger, so convert with the merger scale factor
+    # (not snap_pre's, which is what the subhalo radii use).
+    hsml = np.stack([mrg['BH_Hsml1'], mrg['BH_Hsml2']], axis=-1) \
+        * (mrg['ScaleFactor'][:, None] / h) * KPC                  # ckpc/h -> physical [cm]
+
+    # Kelley+2017 convention: the binary "forms" at the separation within which
+    # AREPO triggered the merger, taken as BH_Hsml of the MORE MASSIVE BH.
+    # (Luke Kelley, TNG forum: this is an upper bound, good to about a factor 2.)
+    # BRAHMA records Hsml *at the merger*, so no need to fall back to snap_pre.
+    i_big = np.argmax(np.stack([mrg['BH_Mass1'], mrg['BH_Mass2']], axis=-1), axis=1)
+    sepa_kelley = hsml[np.arange(len(i_big)), i_big]
+
+    bh_sep = None
+    if with_bh_accretion:
+        print("  computing BH-BH separations at snap_pre:")
+        bh_sep = gather_bh_separation(basePath, snap_comp, bh_ids_comp,
+                                      float(hdr['BoxSize']), a_comp, h)
+        good = ~np.isnan(bh_sep)
+        print(f"    recovered for {good.sum()} / {len(bh_sep)}; "
+              f"median {np.nanmedian(bh_sep) / KPC:.1f} kpc")
+
+    mass_cgs = 1.0e10 / h * MSUN                 # code mass -> [g]
+    bh_mass = props['SubhaloBHMass'] * mass_cgs  # host-subhalo aggregate, kept for reference
+
+    # holodeck uses SubhaloBHMass[:, :2] as the binary component masses: use the
+    # actual merging BH masses instead of the host-subhalo totals.
+    m1 = mrg['BH_Mass1'] * mass_cgs
+    m2 = mrg['BH_Mass2'] * mass_cgs
+    bh_mass_binary = np.stack([m1, m2, m1 + m2], axis=-1)
+
+    halfrad = props['SubhaloHalfmassRadType'] * (a_comp[:, None, :] / h) * KPC   # ckpc/h -> [cm]
+    massinrad = props['SubhaloMassInRadType'] * mass_cgs                          # [g]
+    masstype = props['SubhaloMassType'] * mass_cgs                                # [g]
+    veldisp = props['SubhaloVelDisp'] * KMS                                       # [cm/s]
+    submass = props['SubhaloMass'] * mass_cgs                                     # [g]
+
+    fp_mass, np_mass = submass[:, 0], submass[:, 1]
+    with np.errstate(divide='ignore', invalid='ignore'):
+        prog_ratio = np.where(fp_mass > 0, np_mass / fp_mass, 0.0)
+        bh_ratio = np.where(m1 > 0, m2 / m1, 0.0)
+
+    n_zero_sepa = int((halfrad[:, ST_IDX, :2].sum(axis=-1) == 0).sum())
+    if n_zero_sepa:
+        print(f"  NOTE: {n_zero_sepa} mergers have zero stellar half-mass radius in both "
+              f"progenitors\n        -> Pop_cosmosim would give sepa=0; pass fixed_sepa=... "
+              f"or cut on min_nstar.")
+
+    # ---- write -----------------------------------------------------------
+    with h5py.File(outpath, 'w') as f:
+        f.attrs['created'] = str(datetime.datetime.now())
+        f.attrs['source'] = 'BRAHMA BH merger catalog (blackhole_mergers) + bhdata_with_subhalos'
+        f.attrs['sim_name'] = simName
+        f.attrs['basePath'] = basePath
+        f.attrs['HubbleParam'] = h
+        f.attrs['hubbleParam'] = h
+        f.attrs['Omega0'] = float(hdr['Omega0'])
+        f.attrs['OmegaLambda'] = float(hdr['OmegaLambda'])
+        f.attrs['box_volume_mpc'] = boxsize_mpc**3
+        f.attrs['part_names'] = PART_NAMES
+        f.attrs['part_types'] = PART_TYPES
+        f.attrs['min_parts'] = np.array([min_ngas, min_ndm, min_nstar, min_nbh])
+        f.attrs['snapshots'] = snaps
+        f.attrs['redshifts'] = redz
+        f.attrs['num_mergers'] = int(keep.sum())
+        f.attrs['num_mergers_raw'] = N_raw
+        f.attrs['max_snap_lag'] = max_snap_lag
+        f.attrs['host_scheme'] = 'sublink_tree' if use_tree_hosts else 'bh_particles'
+        f.attrs['seed_mass_code'] = m_seed
+        f.attrs['seed_mass_msun'] = m_seed * 1.0e10 / h
+        f.attrs['dropped_seed_seed'] = bool(drop_seed_seed)
+        f.attrs['dropped_same_subhalo'] = bool(not keep_same_subhalo)
+        if use_tree_hosts:
+            f.attrs['merger_components_in_data_arrays'] = \
+                '(tree_first_prog, tree_next_prog, descendant_host)'
+        else:
+            f.attrs['merger_components_in_data_arrays'] = '(BH1_host, BH2_host, remnant_host)'
+        f.attrs['notes'] = ('SubhaloBHMass[:, :2] are the ACTUAL merging BH masses from the '
+                            'BH merger catalog, not the host-subhalo aggregate BH mass '
+                            '(that is stored separately as SubhaloBHMass_host). '
+                            'time[:, 2] is the ACTUAL BH merger scale factor.')
+
+        def ds(name, data, shape, units):
+            f.create_dataset(name, data=data)
+            f[name].attrs['dataShape'] = shape
+            f[name].attrs['units'] = units
+
+        # --- required by holodeck Pop_cosmosim ---
+        ds('time', time, '(Nmrg, 3)', 'scale factor []')
+        ds('SubhaloBHMass', bh_mass_binary, '(Nmrg, 3)', '[g]')
+        ds('SubhaloHalfmassRadType', halfrad, '(Nmrg, 6, 3)', '[cm]')
+        ds('SubhaloMassInRadType', massinrad, '(Nmrg, 6, 3)', '[g]')
+        ds('SubhaloMassType', masstype, '(Nmrg, 6, 3)', '[g]')
+        ds('SubhaloVelDisp', veldisp, '(Nmrg, 3)', '[cm/s]')
+        # --- optional, read by Pop_cosmosim in a try/except ---
+        ds('ProgMassRatio', prog_ratio, 'Nmrg', 'none')
+        ds('fpMass', fp_mass, 'Nmrg', '[g]')
+        ds('npMass', np_mass, 'Nmrg', '[g]')
+        # --- BH-merger specific bookkeeping ---
+        ds('SubhaloBHMass_host', bh_mass, '(Nmrg, 3)', '[g]')
+        ds('SubhaloLenType', props['SubhaloLenType'], '(Nmrg, 6, 3)', 'none')
+        ds('subhaloid_prog', shid_comp[:, :2], '(Nmrg, 2)', 'Subfind index')
+        ds('snap_prog', snap_comp[:, :2], '(Nmrg, 2)', 'none')
+        ds('subhaloid_remnant', shid_comp[:, 2], 'Nmrg', 'Subfind index')
+        ds('snap_remnant', snap_comp[:, 2], 'Nmrg', 'none')
+        ds('a_snap', a_comp, '(Nmrg, 3)', 'scale factor []')
+        ds('scalefactor_merger', mrg['ScaleFactor'], 'Nmrg', 'scale factor []')
+        ds('redshift_merger', 1.0 / mrg['ScaleFactor'] - 1.0, 'Nmrg', 'none')
+        ds('BH_ID1', mrg['BH_ID1'], 'Nmrg', 'none')
+        ds('BH_ID2', mrg['BH_ID2'], 'Nmrg', 'none')
+        ds('BH_Mass1', m1, 'Nmrg', '[g]')
+        ds('BH_Mass2', m2, 'Nmrg', '[g]')
+        ds('BHMassRatio', bh_ratio, 'Nmrg', 'none')
+        ds('same_subhalo', same_subhalo.astype(np.uint8), 'Nmrg',
+           '1 = both BHs hosted by the same subhalo before merging')
+        # --- seeding artefact flags (Kelley+2017 sec 2.1); see notebook section 8 ---
+        ds('seed_seed', seed_seed.astype(np.uint8), 'Nmrg',
+           '1 = BOTH BHs still at the seeding mass, i.e. neither ever accreted. '
+           'These have q = 1 by construction and are the spurious-seed-merger '
+           'population; recommended to exclude.')
+        ds('at_seed_mass', at_seed.astype(np.uint8), '(Nmrg, 2)',
+           '1 = this component (BH1, BH2) is still at the seeding mass')
+        # --- chain bookkeeping (tree mode only); chain_size > 1 = triple candidate ---
+        if chains is not None:
+            ds('chain_id', chains['chain_id'], 'Nmrg',
+               'mergers sharing a chain_id happen between the same two snapshots '
+               'and share a BH, so they share a descendant subhalo')
+            ds('chain_size', chains['chain_size'], 'Nmrg',
+               'number of BH mergers in this chain (BHs involved = chain_size + 1)')
+            ds('chain_rank', chains['chain_rank'], 'Nmrg',
+               'position of this merger within its chain, in time order')
+            ds('BH_ID_remnant', chains['final_bh'], 'Nmrg',
+               'BH left standing at the end of the chain; hosts the descendant subhalo')
+        # --- separations ---
+        ds('BH_Hsml', hsml, '(Nmrg, 2)',
+           '[cm] smoothing length of each BH at the merger; the sim triggers a '
+           'merger when the BHs are within this scale -- NOT a GW coalescence radius')
+        ds('sepa_kelley', sepa_kelley, 'Nmrg',
+           '[cm] BH_Hsml of the more massive BH = Kelley+2017 binary formation separation')
+        if bh_sep is not None:
+            ds('sepa_bh_prog', bh_sep, 'Nmrg',
+               '[cm] actual BH-BH separation at snap_pre (NaN where unavailable)')
+        # --- accretion: host-subhalo aggregate, always available ---
+        ds('SubhaloBHMdot', props['SubhaloBHMdot'] * MDOT_TO_MSUN_PER_YR * MSUN / YR,
+           '(Nmrg, 3)', '[g/s]')
+        # --- accretion: per-BH, only when --with-bh-accretion was used ---
+        if bh_part is not None:
+            for k in ['BH_Mdot', 'BH_MdotBondi', 'BH_MdotEddington']:
+                ds(k, bh_part[k] * MDOT_TO_MSUN_PER_YR * MSUN / YR, '(Nmrg, 3)', '[g/s]')
+            ds('BH_EddRatio', bh_part['BH_Mdot'] / bh_part['BH_MdotEddington'],
+               '(Nmrg, 3)', 'none')
+            ds('BH_Mass_snap', bh_part['BH_Mass'] * mass_cgs, '(Nmrg, 3)', '[g]')
+            ds('BH_Density', bh_part['BH_Density'], '(Nmrg, 3)', 'code units')
+            ds('BH_Progs', np.nan_to_num(bh_part['BH_Progs'], nan=-1).astype(np.int64),
+               '(Nmrg, 3)', 'number of BHs merged into this one')
+            ds('Time_Of_Seeding', bh_part['Time_Of_Seeding'], '(Nmrg, 3)',
+               'scale factor at seeding []')
+
+    print(f"Saved {outpath}")
+
+    if illustris_bh_schema:
+        # Layout consumed by Pop_Illustris(bh_merger_data_flag=True), which reads
+        # code units and takes `sepa` from the DESCENDANT subhalo's stellar
+        # half-mass radius (not the sum over the two progenitors).
+        alt = outpath.replace('.hdf5', '_PopIllustris.hdf5')
+        with h5py.File(alt, 'w') as f:
+            f.create_dataset('metadata/hubble_param_100', data=h)
+            f.create_dataset('metadata/box_length_mpc', data=boxsize_mpc)
+            f.create_dataset('blackhole-mergers/bh_mass',
+                             data=np.stack([mrg['BH_Mass1'], mrg['BH_Mass2']], axis=-1))
+            f.create_dataset('blackhole-mergers/scafa', data=mrg['ScaleFactor'])
+            # descendant (remnant) subhalo, in code units
+            f.create_dataset('subhalos/SubhaloLenType',
+                             data=props['SubhaloLenType'][:, :, 2])
+            f.create_dataset('subhalos/SubhaloHalfmassRadType',
+                             data=props['SubhaloHalfmassRadType'][:, :, 2])
+        print(f"Saved {alt}  (Pop_Illustris bh_merger_data_flag=True schema)")
+        print("  NOTE: that code path converts radii with *1e3*PC/hubbleParam and applies")
+        print("        NO scale factor, so its `sepa` is comoving, not physical.")
+
+    return outpath
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('basePath', help='BRAHMA run directory (contains blackhole_mergers.hdf5)')
+    p.add_argument('savePath', help='directory to write the output file into')
+    p.add_argument('--outname', default=None, help='output filename')
+    p.add_argument('--max-snap-lag', type=int, default=0,
+                   help='if a BH is missing at snap_pre, search back this many extra '
+                        'snapshots (default 0 = strict)')
+    p.add_argument('--min-nstar', type=int, default=0)
+    p.add_argument('--min-ndm', type=int, default=0)
+    p.add_argument('--min-ngas', type=int, default=0)
+    p.add_argument('--min-nbh', type=int, default=0)
+    p.add_argument('--drop-same-subhalo', action='store_true',
+                   help='drop BH mergers with no accompanying subhalo merger (in tree '
+                        'mode: the descendant has no NextProgenitor).  Recommended: this '
+                        'is the physical version of the Kelley+2017 mass cut.')
+    p.add_argument('--drop-seed-seed', action='store_true',
+                   help='drop mergers where BOTH BHs are still at the seeding mass. '
+                        'Recommended: they are spurious seed mergers (Kelley+2017 sec 2.1) '
+                        'and they put a delta function at q = 1 in the mass-ratio '
+                        'distribution.  The seed_seed flag is written either way.')
+    p.add_argument('--keep-incomplete', action='store_true',
+                   help='keep mergers with unresolved hosts (subhalo fields left at 0)')
+    p.add_argument('--no-validate', action='store_true',
+                   help='skip cross-checking the BH->subhalo map against SubhaloLenType')
+    p.add_argument('--illustris-bh-schema', action='store_true',
+                   help='also write a companion file in the layout expected by '
+                        'Pop_Illustris(bh_merger_data_flag=True)')
+    p.add_argument('--with-bh-accretion', action='store_true',
+                   help='also read per-BH BH_Mdot / BH_MdotEddington etc. from the '
+                        'snapshot PartType5 data (adds ~2 min)')
+    p.add_argument('--bh-particle-hosts', action='store_true',
+                   help='OLD behaviour: look every host up from the BH particles at '
+                        'snap_pre / snap_post.  The default instead follows BH merger '
+                        'chains for the descendant and reads the progenitors off the '
+                        'SubLink tree.')
+    a = p.parse_args()
+
+    build_bh_merger_file(a.basePath, a.savePath, outname=a.outname,
+                         max_snap_lag=a.max_snap_lag,
+                         min_nstar=a.min_nstar, min_ndm=a.min_ndm,
+                         min_ngas=a.min_ngas, min_nbh=a.min_nbh,
+                         keep_same_subhalo=not a.drop_same_subhalo,
+                         keep_incomplete=a.keep_incomplete,
+                         validate=not a.no_validate,
+                         with_bh_accretion=a.with_bh_accretion,
+                         illustris_bh_schema=a.illustris_bh_schema,
+                         use_tree_hosts=not a.bh_particle_hosts,
+                         drop_seed_seed=a.drop_seed_seed)
+
+
+if __name__ == '__main__':
+    main()
